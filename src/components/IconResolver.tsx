@@ -1,0 +1,117 @@
+import React from 'react';
+import {
+  ArrowLeftFromLine,
+  ArrowLeftRight,
+  ArrowRightToLine,
+  Award,
+  BookOpen,
+  Braces,
+  Bug,
+  Calculator,
+  CheckSquare,
+  Clock,
+  Code2,
+  Cpu,
+  Eye,
+  FileCode2,
+  FileEdit,
+  FolderCode,
+  FolderKanban,
+  FolderTree,
+  Gauge,
+  GitCompareArrows,
+  Hash,
+  History,
+  Layers,
+  LayoutGrid,
+  ListChecks,
+  NotebookPen,
+  Paintbrush,
+  Palette,
+  Settings2,
+  Shuffle,
+  SlidersHorizontal,
+  StickyNote,
+  TableProperties,
+  Terminal,
+  Trophy,
+  Zap,
+} from 'lucide-react';
+
+const ICON_MAP: Record<string, React.ComponentType<{ className?: string; style?: React.CSSProperties }>> = {
+  Code2,
+  FolderTree,
+  Braces,
+  BookOpen,
+  Terminal,
+  ArrowRightToLine,
+  ArrowLeftFromLine,
+  SlidersHorizontal,
+  History,
+  Gauge,
+  Bug,
+  ListChecks,
+  TableProperties,
+  Award,
+  GitCompareArrows,
+  Shuffle,
+  Zap,
+  FolderKanban,
+  StickyNote,
+  FileEdit,
+  Eye,
+  CheckSquare,
+  NotebookPen,
+  Calculator,
+  Hash,
+  Palette,
+  Clock,
+  ArrowLeftRight,
+  Settings2,
+  Paintbrush,
+  LayoutGrid,
+  Layers,
+  FolderCode,
+  FileCode2,
+  Cpu,
+  Trophy,
+};
+
+export const SELECTABLE_ICONS = [
+  'FolderCode',
+  'Code2',
+  'Terminal',
+  'Trophy',
+  'Cpu',
+  'FileCode2',
+  'Braces',
+  'BookOpen',
+  'Zap',
+  'FolderKanban',
+  'StickyNote',
+  'Calculator',
+  'Clock',
+  'Layers',
+];
+
+export const YUZU_PROJECT_COLORS = [
+  { label: 'Yuzu Gold', value: '#D97706' },
+  { label: 'Citrus Zest', value: '#EAB308' },
+  { label: 'Tangerine', value: '#EA580C' },
+  { label: 'Leaf Green', value: '#15803D' },
+  { label: 'Forest', value: '#0F766E' },
+  { label: 'Slate', value: '#475569' },
+];
+
+export function IconResolver({
+  name,
+  className = 'w-4 h-4',
+  style,
+}: {
+  name: string;
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  const IconComp = ICON_MAP[name] || Code2;
+  return <IconComp className={className} style={style} aria-hidden="true" />;
+}

@@ -1,0 +1,327 @@
+export type BuiltInThemeId = 'yuzu-light' | 'yuzu-dark' | 'yuzu-citrus';
+export type ThemeId = string;
+
+export type ThemeOrigin = 'official' | 'community' | 'custom';
+export type ThemeTone = 'light' | 'dark' | 'colorful';
+export type UiDensity = 'compact' | 'comfortable' | 'spacious';
+export type StartupScreen = 'home' | 'last-project';
+export type DefaultLayoutPreset = 'blank' | 'standard-cpp' | 'competitive';
+
+export interface ThemeColors {
+  background: string;
+  surface: string;
+  surfaceAlt: string;
+  surfaceHover: string;
+  border: string;
+  borderStrong: string;
+  text: string;
+  textMuted: string;
+  textSubtle: string;
+  accent: string;
+  accentHover: string;
+  accentSoft: string;
+  accentText: string;
+  sidebarBg: string;
+  headerBg: string;
+  editorBg: string;
+  terminalBg: string;
+  terminalText: string;
+  green: string;
+  red: string;
+  syntaxKeyword: string;
+  syntaxString: string;
+  syntaxComment: string;
+  syntaxFunction: string;
+  syntaxVariable: string;
+}
+
+export interface ThemeDefinition {
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  origin: ThemeOrigin;
+  tone: ThemeTone;
+  version: string;
+  updatedAt: string;
+  tags: string[];
+  colors: ThemeColors;
+  derivedFromId?: string;
+}
+
+export interface AppearanceOverrides {
+  accentColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  borderColor: string;
+  textColor: string;
+  uiDensity: UiDensity;
+  borderRadius: number;
+  animationsEnabled: boolean;
+}
+
+export type ShortcutActionId =
+  | 'run-active'
+  | 'compile-active'
+  | 'save-project'
+  | 'command-palette'
+  | 'open-widget-store'
+  | 'open-theme-store'
+  | 'toggle-settings'
+  | 'format-file';
+
+export type ShortcutBindingMap = Record<ShortcutActionId, string>;
+
+export type ProjectType = 'single-file' | 'multi-file';
+
+export type CppStandard = 'cpp17' | 'cpp20' | 'cpp23';
+
+export type FileExplorerMode = 'fixed' | 'widget';
+
+export type WidgetCategory =
+  | 'Editor & Code'
+  | 'Execution & Development'
+  | 'Competitive Programming'
+  | 'Notes & Documents'
+  | 'Utilities'
+  | 'Widget Management'
+  | 'Favorites';
+
+export type WidgetTypeId =
+  // A. Editor & Code
+  | 'code-editor'
+  | 'file-explorer'
+  | 'code-snippets'
+  | 'algorithm-templates'
+  // B. Execution & Development
+  | 'terminal'
+  | 'stdin-input'
+  | 'stdout-output'
+  | 'compiler-settings'
+  | 'execution-history'
+  | 'runtime-memory'
+  | 'debug-information'
+  // C. Competitive Programming
+  | 'test-case-manager'
+  | 'test-results'
+  | 'verdict'
+  | 'output-diff'
+  | 'random-test'
+  | 'stress-test'
+  | 'problem-manager'
+  // D. Notes & Documents
+  | 'notepad'
+  | 'markdown-editor'
+  | 'markdown-preview'
+  | 'todo-list'
+  | 'study-notes'
+  // E. Utilities
+  | 'calculator'
+  | 'char-line-counter'
+  | 'color-picker'
+  | 'clock'
+  | 'unit-converter'
+  // F. Widget Management
+  | 'widget-settings'
+  | 'appearance-customization'
+  | 'layout-settings'
+  | 'widget-list';
+
+export interface ProjectFile {
+  id: string;
+  name: string;
+  content: string;
+  order: number;
+  updatedAt: number;
+  problemId?: string;
+}
+
+export interface WidgetAppearance {
+  backgroundColor: string;
+  textColor: string;
+  borderColor: string;
+  borderWidth: number;
+  borderRadius: number;
+  opacity: number;
+  shadow: 'none' | 'sm' | 'md' | 'lg';
+  headerVisible: boolean;
+  title: string;
+  icon: string;
+}
+
+export interface WidgetInstance {
+  id: string;
+  type: WidgetTypeId;
+  appearance: WidgetAppearance;
+  state: Record<string, unknown>;
+}
+
+export interface GridPanel {
+  id: string;
+  col: number; // 1-12 (0-indexed internally: 0..11)
+  row: number; // 0-indexed row
+  colSpan: number; // 1..12
+  rowSpan: number; // 1..12
+  widgetIds: string[]; // 1 widget = normal panel; >1 = tabbed panel
+  activeWidgetId: string;
+}
+
+export interface WorkspaceLayout {
+  panels: GridPanel[];
+  widgets: Record<string, WidgetInstance>;
+  gridGap: number;
+  rowHeight: number;
+  tightLayoutMigrated?: boolean;
+}
+
+export interface TestCase {
+  id: string;
+  name: string;
+  input: string;
+  expectedOutput: string;
+  problemId?: string;
+}
+
+export type JudgeVerdict = 'AC' | 'WA' | 'TLE' | 'RE' | 'CE' | 'PENDING' | 'ERR';
+
+export interface TestCaseResult {
+  testCaseId: string;
+  testCaseName: string;
+  verdict: JudgeVerdict;
+  actualOutput: string;
+  expectedOutput: string;
+  stderr: string;
+  compileOutput: string;
+  executionTimeMs: number;
+  memoryUsageKb: number;
+  exitCode: number | null;
+}
+
+export interface ExecutionRecord {
+  id: string;
+  timestamp: number;
+  fileName: string;
+  cppStandard: CppStandard;
+  compilerOptions: string;
+  stdin: string;
+  stdout: string;
+  stderr: string;
+  compileOutput: string;
+  statusDescription: string;
+  errorType: string;
+  executionTimeMs: number;
+  memoryUsageKb: number;
+  exitCode: number | null;
+  compilerName?: string;
+  compilerFlags?: string;
+  note?: string;
+}
+
+export interface CodeSnippet {
+  id: string;
+  name: string;
+  prefix: string;
+  description: string;
+  code: string;
+}
+
+export interface ProblemItem {
+  id: string;
+  title: string;
+  codeFileId: string;
+  timeLimitMs: number;
+  memoryLimitKb: number;
+  notes: string;
+}
+
+export interface CompilerConfig {
+  standard: CppStandard;
+  options: string;
+  cpuTimeLimitSec: number;
+  memoryLimitKb: number;
+}
+
+export interface TodoItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface StudyNote {
+  id: string;
+  topic: string;
+  content: string;
+  updatedAt: number;
+}
+
+export interface ProjectData {
+  id: string;
+  name: string;
+  description: string;
+  type: ProjectType;
+  icon: string;
+  color: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+  trashedAt: number | null;
+  files: ProjectFile[];
+  activeFileId: string | null;
+  workspace: WorkspaceLayout;
+  stdin: string;
+  compiler: CompilerConfig;
+  testCases: TestCase[];
+  lastTestResults: TestCaseResult[];
+  lastExecution: ExecutionRecord | null;
+  executionHistory: ExecutionRecord[];
+  snippets: CodeSnippet[];
+  problems: ProblemItem[];
+  activeProblemId: string | null;
+  sharedMarkdown: string;
+  todos: TodoItem[];
+  studyNotes: StudyNote[];
+}
+
+export interface GlobalSettings {
+  theme: ThemeId;
+  installedThemeIds: string[];
+  favoriteThemeIds: string[];
+  customThemes: ThemeDefinition[];
+  communityThemes: ThemeDefinition[];
+  appearance: AppearanceOverrides;
+  fileExplorerMode: FileExplorerMode;
+  editorFontFamily: string;
+  editorFontSize: number;
+  editorLineHeight: number;
+  editorMinimap: boolean;
+  editorWordWrap: boolean;
+  editorTabSize: number;
+  editorLineNumbers: boolean;
+  editorHighlightActiveLine: boolean;
+  editorAutoIndent: boolean;
+  editorBracketMatching: boolean;
+  defaultLayoutPreset: DefaultLayoutPreset;
+  defaultWidgetRowHeight: number;
+  sidebarDefaultExpanded: boolean;
+  startupScreen: StartupScreen;
+  lastActiveProjectId: string | null;
+  autoSaveLayout: boolean;
+  defaultCppStandard: CppStandard;
+  defaultCompilerOptions: string;
+  defaultExecutionTimeoutSec: number;
+  defaultStdin: string;
+  autoSaveEnabled: boolean;
+  autoSaveIntervalSec: number;
+  shortcuts: ShortcutBindingMap;
+  favoriteWidgetIds: WidgetTypeId[];
+  recentCommands: string[];
+  widgetAddOrder: WidgetTypeId[];
+}
+
+export interface BackupPayload {
+  app: 'YuzuCode';
+  version: 1 | 2;
+  exportedAt: number;
+  settings: GlobalSettings;
+  projects: ProjectData[];
+}

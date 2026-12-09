@@ -1,0 +1,6 @@
+{
+  "name": "YuzuCode",
+  "description": "A customizable, widget-centric C++ online IDE and competitive programming workspace powered by CodeMirror 6 and Judge0 CE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

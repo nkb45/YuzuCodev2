@@ -1,0 +1,166 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root,
+[data-theme="yuzu-light"] {
+  --yuzu-bg: #FCFBF7;
+  --yuzu-surface: #FFFFFF;
+  --yuzu-surface-alt: #F5F2E8;
+  --yuzu-surface-hover: #EDE8D5;
+  --yuzu-border: #E2DBC5;
+  --yuzu-border-strong: #CFC5A6;
+  --yuzu-text: #1B211A;
+  --yuzu-text-muted: #5C6358;
+  --yuzu-text-subtle: #858C80;
+  --yuzu-accent: #D97706;
+  --yuzu-accent-hover: #B45309;
+  --yuzu-accent-soft: #FEF3C7;
+  --yuzu-accent-text: #FFFFFF;
+  --yuzu-yellow: #EAB308;
+  --yuzu-orange: #EA580C;
+  --yuzu-green: #15803D;
+  --yuzu-green-soft: #DCFCE7;
+  --yuzu-red: #DC2626;
+  --yuzu-red-soft: #FEE2E2;
+  --yuzu-sidebar-bg: #F3EFE1;
+  --yuzu-header-bg: #FAF7EE;
+  --yuzu-editor-bg: #FFFFFF;
+  --yuzu-terminal-bg: #161A15;
+  --yuzu-terminal-text: #EAECE6;
+}
+
+[data-theme="yuzu-dark"] {
+  --yuzu-bg: #111411;
+  --yuzu-surface: #181C17;
+  --yuzu-surface-alt: #20261F;
+  --yuzu-surface-hover: #293128;
+  --yuzu-border: #2D352B;
+  --yuzu-border-strong: #3E4A3B;
+  --yuzu-text: #F2F3EE;
+  --yuzu-text-muted: #A9B2A5;
+  --yuzu-text-subtle: #788275;
+  --yuzu-accent: #F59E0B;
+  --yuzu-accent-hover: #FBBF24;
+  --yuzu-accent-soft: rgba(245, 158, 11, 0.16);
+  --yuzu-accent-text: #111411;
+  --yuzu-yellow: #FACC15;
+  --yuzu-orange: #FB923C;
+  --yuzu-green: #4ADE80;
+  --yuzu-green-soft: rgba(74, 222, 128, 0.14);
+  --yuzu-red: #F87171;
+  --yuzu-red-soft: rgba(248, 113, 113, 0.14);
+  --yuzu-sidebar-bg: #141813;
+  --yuzu-header-bg: #161A15;
+  --yuzu-editor-bg: #151914;
+  --yuzu-terminal-bg: #0D100D;
+  --yuzu-terminal-text: #ECF0E8;
+}
+
+[data-theme="yuzu-citrus"] {
+  --yuzu-bg: #FFF9EB;
+  --yuzu-surface: #FFFDF7;
+  --yuzu-surface-alt: #FEF3D6;
+  --yuzu-surface-hover: #FDE7B2;
+  --yuzu-border: #EED9A4;
+  --yuzu-border-strong: #DEC078;
+  --yuzu-text: #221D13;
+  --yuzu-text-muted: #665B43;
+  --yuzu-text-subtle: #8C7F61;
+  --yuzu-accent: #EA580C;
+  --yuzu-accent-hover: #C2410C;
+  --yuzu-accent-soft: #FFEDD5;
+  --yuzu-accent-text: #FFFFFF;
+  --yuzu-yellow: #EAB308;
+  --yuzu-orange: #EA580C;
+  --yuzu-green: #16A34A;
+  --yuzu-green-soft: #DCFCE7;
+  --yuzu-red: #DC2626;
+  --yuzu-red-soft: #FEE2E2;
+  --yuzu-sidebar-bg: #FDF0CE;
+  --yuzu-header-bg: #FFF5DC;
+  --yuzu-editor-bg: #FFFDF8;
+  --yuzu-terminal-bg: #1E1A12;
+  --yuzu-terminal-text: #FBF6E8;
+}
+
+:root {
+  --yuzu-radius: 0px;
+  --yuzu-motion-ms: 150ms;
+  --yuzu-density-scale: 1;
+  --yuzu-syntax-keyword: #B45309;
+  --yuzu-syntax-string: #C2410C;
+  --yuzu-syntax-comment: #7A8276;
+  --yuzu-syntax-function: #1D4ED8;
+  --yuzu-syntax-variable: #1B211A;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--yuzu-bg);
+  color: var(--yuzu-text);
+  font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: 'Plus Jakarta Sans', 'DM Sans', sans-serif;
+}
+
+code, pre, .font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dynamic border radius driven by Appearance Settings (default 0px sharp) */
+button,
+input:not([type="range"]):not([type="checkbox"]),
+select,
+textarea,
+article,
+.yuzu-radius {
+  border-radius: var(--yuzu-radius, 0px);
+}
+
+/* Honor reduced animations toggle */
+[data-animations="off"] *,
+[data-animations="off"] *::before,
+[data-animations="off"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}
+
+/* Custom crisp scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--yuzu-border-strong);
+  border-radius: var(--yuzu-radius, 0px);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--yuzu-text-subtle);
+}
+
+/* CodeMirror 6 container sizing */
+.cm-editor {
+  height: 100%;
+  font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+}
+.cm-scroller {
+  overflow: auto !important;
+}
