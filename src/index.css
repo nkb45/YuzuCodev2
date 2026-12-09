@@ -6,7 +6,9 @@
   --yuzu-bg: #FCFBF7;
   --yuzu-surface: #FFFFFF;
   --yuzu-surface-alt: #F5F2E8;
+  --yuzu-surface-secondary: #F5F2E8;
   --yuzu-surface-hover: #EDE8D5;
+  --yuzu-surface-active: #E6DFC5;
   --yuzu-border: #E2DBC5;
   --yuzu-border-strong: #CFC5A6;
   --yuzu-text: #1B211A;
@@ -20,8 +22,12 @@
   --yuzu-orange: #EA580C;
   --yuzu-green: #15803D;
   --yuzu-green-soft: #DCFCE7;
+  --yuzu-warning: #D97706;
+  --yuzu-warning-soft: #FEF3C7;
   --yuzu-red: #DC2626;
   --yuzu-red-soft: #FEE2E2;
+  --yuzu-info: #0369A1;
+  --yuzu-info-soft: #E0F2FE;
   --yuzu-sidebar-bg: #F3EFE1;
   --yuzu-header-bg: #FAF7EE;
   --yuzu-editor-bg: #FFFFFF;
@@ -33,7 +39,9 @@
   --yuzu-bg: #111411;
   --yuzu-surface: #181C17;
   --yuzu-surface-alt: #20261F;
+  --yuzu-surface-secondary: #20261F;
   --yuzu-surface-hover: #293128;
+  --yuzu-surface-active: #323C30;
   --yuzu-border: #2D352B;
   --yuzu-border-strong: #3E4A3B;
   --yuzu-text: #F2F3EE;
@@ -47,8 +55,12 @@
   --yuzu-orange: #FB923C;
   --yuzu-green: #4ADE80;
   --yuzu-green-soft: rgba(74, 222, 128, 0.14);
+  --yuzu-warning: #FBBF24;
+  --yuzu-warning-soft: rgba(251, 191, 36, 0.15);
   --yuzu-red: #F87171;
   --yuzu-red-soft: rgba(248, 113, 113, 0.14);
+  --yuzu-info: #38BDF8;
+  --yuzu-info-soft: rgba(56, 189, 248, 0.14);
   --yuzu-sidebar-bg: #141813;
   --yuzu-header-bg: #161A15;
   --yuzu-editor-bg: #151914;
@@ -60,7 +72,9 @@
   --yuzu-bg: #FFF9EB;
   --yuzu-surface: #FFFDF7;
   --yuzu-surface-alt: #FEF3D6;
+  --yuzu-surface-secondary: #FEF3D6;
   --yuzu-surface-hover: #FDE7B2;
+  --yuzu-surface-active: #FCD985;
   --yuzu-border: #EED9A4;
   --yuzu-border-strong: #DEC078;
   --yuzu-text: #221D13;
@@ -74,8 +88,12 @@
   --yuzu-orange: #EA580C;
   --yuzu-green: #16A34A;
   --yuzu-green-soft: #DCFCE7;
+  --yuzu-warning: #D97706;
+  --yuzu-warning-soft: #FEF3C7;
   --yuzu-red: #DC2626;
   --yuzu-red-soft: #FEE2E2;
+  --yuzu-info: #0284C7;
+  --yuzu-info-soft: #E0F2FE;
   --yuzu-sidebar-bg: #FDF0CE;
   --yuzu-header-bg: #FFF5DC;
   --yuzu-editor-bg: #FFFDF8;
@@ -84,9 +102,31 @@
 }
 
 :root {
+  /* Layout Tokens */
+  --yuzu-header-height: 46px;
+  --yuzu-activity-bar-width: 46px;
+  --yuzu-sidebar-width: 280px;
+  --yuzu-status-bar-height: 26px;
+  --yuzu-panel-gap: 0px;
+  --yuzu-panel-header-height: 30px;
+  --yuzu-toolbar-height: 34px;
+
+  /* Appearance Tokens */
   --yuzu-radius: 0px;
-  --yuzu-motion-ms: 150ms;
+  --yuzu-border-width: 1px;
+  --yuzu-shadow: none;
+  --yuzu-ui-font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --yuzu-ui-font-size: 13px;
+  --yuzu-ui-line-height: 1.5;
+  --yuzu-ui-font-weight: 400;
+  --yuzu-spacing-scale: 1;
+  --yuzu-button-pad-x: 12px;
+  --yuzu-button-pad-y: 6px;
+  --yuzu-motion-ms: 160ms;
+  --yuzu-motion-easing: cubic-bezier(0.16, 1, 0.3, 1);
   --yuzu-density-scale: 1;
+
+  /* Syntax Tokens */
   --yuzu-syntax-keyword: #B45309;
   --yuzu-syntax-string: #C2410C;
   --yuzu-syntax-comment: #7A8276;
@@ -106,12 +146,15 @@ body,
   padding: 0;
   background-color: var(--yuzu-bg);
   color: var(--yuzu-text);
-  font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+  font-family: var(--yuzu-ui-font-family);
+  font-size: var(--yuzu-ui-font-size);
+  line-height: var(--yuzu-ui-line-height);
+  font-weight: var(--yuzu-ui-font-weight);
   -webkit-font-smoothing: antialiased;
 }
 
 h1, h2, h3, h4, .font-display {
-  font-family: 'Plus Jakarta Sans', 'DM Sans', sans-serif;
+  font-family: 'Plus Jakarta Sans', var(--yuzu-ui-font-family);
 }
 
 code, pre, .font-mono {
@@ -122,9 +165,9 @@ code, pre, .font-mono {
   font-variant-numeric: tabular-nums;
 }
 
-/* Dynamic border radius driven by Appearance Settings (default 0px sharp) */
+/* Sharp UI & Dynamic Appearance Radius */
 button,
-input:not([type="range"]):not([type="checkbox"]),
+input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
 select,
 textarea,
 article,
@@ -132,12 +175,54 @@ article,
   border-radius: var(--yuzu-radius, 0px);
 }
 
-/* Honor reduced animations toggle */
+input[type="range"],
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--yuzu-accent);
+}
+
+button,
+a,
+input,
+select,
+textarea,
+[tabindex]:not([tabindex="-1"]) {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: var(--yuzu-motion-ms, 160ms);
+  transition-timing-function: var(--yuzu-motion-easing);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--yuzu-accent);
+  outline-offset: -1px;
+}
+
+/* Respect explicit animation settings and OS reduced-motion */
 [data-animations="off"] *,
 [data-animations="off"] *::before,
 [data-animations="off"] *::after {
   transition-duration: 0ms !important;
   animation-duration: 0ms !important;
+}
+
+[data-panel-animations="off"] section,
+[data-panel-animations="off"] aside {
+  transition-duration: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Custom crisp scrollbars */

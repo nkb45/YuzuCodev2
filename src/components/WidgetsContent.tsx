@@ -17,6 +17,7 @@ import {
   GlobalSettings,
   ProblemItem,
   ProjectData,
+  SavedLayoutDefinition,
   StudyNote,
   TestCase,
   TodoItem,
@@ -32,9 +33,27 @@ import {
   RandomInputKind,
   summarizeOverallVerdict,
 } from '../utils/cppUtils';
+import { serializeSnippetsJson, validateSnippetsImportJson } from '../utils/devUtils';
 import { createId } from '../utils/storage';
-import { CodeEditorPane } from './CodeEditorPane';
+import {
+  AiAssistantWidget,
+  CodeOutlineWidget,
+  CustomUserWidget,
+  DiffViewerWidget,
+  GitClientWidget,
+  GlobalSearchWidget,
+  WidgetErrorBoundary,
+} from './AdvancedWidgets';
+import { CodeEditorPane, EditorRegisteredActions } from './CodeEditorPane';
 import { FileExplorerView } from './FileExplorerView';
+
+export interface PendingAiSelectionInfo {
+  fileId: string;
+  fileName: string;
+  selection: string;
+  lineFrom: number;
+  lineTo: number;
+}
 
 export interface IdeActionsContext {
   project: ProjectData;
@@ -42,6 +61,8 @@ export interface IdeActionsContext {
   settings: GlobalSettings;
   isExecuting: boolean;
   executionPhase: 'idle' | 'compiling' | 'running';
+  pendingAiSelection: PendingAiSelectionInfo | null;
+  setPendingAiSelection: (sel: PendingAiSelectionInfo | null) => void;
   updateProject: (updater: (prev: ProjectData) => ProjectData) => void;
   updateWidgetState: (widgetId: string, statePatch: Record<string, unknown>) => void;
   updateGlobalSettings: (updater: (prev: GlobalSettings) => GlobalSettings) => void;
@@ -57,13 +78,17 @@ export interface IdeActionsContext {
   }) => Promise<{ status: string; counterexample?: string; mainOut?: string; bruteOut?: string }>;
   switchProject: (projectId: string) => void;
   openInNewEditorWidget: (fileId: string) => void;
+  jumpToFileLine: (fileId: string, lineNumber: number) => void;
+  applySavedLayout: (layout: SavedLayoutDefinition, preserveStates?: boolean) => void;
   createNewFile: (name: string) => { ok: boolean; error?: string };
   renameFile: (fileId: string, name: string) => { ok: boolean; error?: string };
   deleteFile: (fileId: string) => void;
   moveFileOrder: (fileId: string, dir: -1 | 1) => void;
   formatFileById: (fileId: string) => void;
   insertTextIntoActiveEditor: (text: string) => void;
-  registerEditorActions: (widgetId: string, actions: { insertText: (txt: string) => void; openSearch: () => void }) => void;
+  registerEditorActions: (widgetId: string, actions: EditorRegisteredActions) => void;
+  onCursorPositionChange?: (line: number, col: number) => void;
+  onSendSelectionToAi?: (info: PendingAiSelectionInfo) => void;
   openWidgetSettings: (widgetId: string) => void;
   duplicateWidget: (widgetId: string) => void;
   closeWidget: (widgetId: string) => void;
@@ -598,10 +623,25 @@ function TerminalWidget({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActio
 
 /* Main Widget Body Dispatcher */
 export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActionsContext }) {
+  return (
+    <WidgetErrorBoundary
+      title={widget.appearance.title}
+      onClose={() => ctx.closeWidget(widget.id)}
+    >
+      <WidgetBodyInner widget={widget} ctx={ctx} />
+    </WidgetErrorBoundary>
+  );
+}
+
+function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActionsContext }) {
   const { project } = ctx;
 
   // Local states for interactive widgets
-  const [snipForm, setSnipForm] = useState({ name: '', prefix: '', code: '' });
+  const [snipForm, setSnipForm] = useState({ name: '', prefix: '', code: '', category: 'General', tags: '' });
+  const [snipCatFilter, setSnipCatFilter] = useState('All');
+  const [snipFavOnly, setSnipFavOnly] = useState(false);
+  const [snipImportNotice, setSnipImportNotice] = useState('');
+  const snipFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [tcForm, setTcForm] = useState({ name: '', input: '', expected: '' });
   const [selectedDiffCaseId, setSelectedDiffCaseId] = useState<string>('');
   const [randCfg, setRandCfg] = useState<{ kind: RandomInputKind; count: number; minVal: number; maxVal: number }>({
@@ -669,6 +709,7 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
           activeTabId={activeTabId}
           themeDef={ctx.activeThemeDef}
           accentOverride={ctx.settings.appearance.accentColor}
+          editorBgOverride={ctx.settings.appearance.editorBgColor}
           borderOverride={ctx.settings.appearance.borderColor}
           textOverride={ctx.settings.appearance.textColor}
           fontFamily={ctx.settings.editorFontFamily}
@@ -721,6 +762,8 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
           }}
           onToggleMinimap={() => ctx.updateWidgetState(widget.id, { showMinimap: !showMinimap })}
           onFormatActiveFile={(fileId) => ctx.formatFileById(fileId)}
+          onCursorPositionChange={ctx.onCursorPositionChange}
+          onSendSelectionToAi={ctx.onSendSelectionToAi}
           registerEditorActions={ctx.registerEditorActions}
         />
       );
@@ -743,7 +786,13 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
         />
       );
 
-    case 'code-snippets':
+    case 'code-snippets': {
+      const snipCategories = ['All', ...Array.from(new Set(project.snippets.map((s) => s.category || 'General')))];
+      const visibleSnippets = project.snippets.filter((s) => {
+        if (snipFavOnly && !s.isFavorite) return false;
+        if (snipCatFilter !== 'All' && (s.category || 'General') !== snipCatFilter) return false;
+        return true;
+      });
       return (
         <div className="h-full flex flex-col p-3 gap-2.5 text-xs overflow-y-auto">
           <div className="flex flex-col gap-1.5 pb-2 border-b" style={{ borderColor: 'var(--yuzu-border)' }}>
@@ -765,6 +814,24 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
                 style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
               />
             </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                placeholder="Category (e.g. Graph)"
+                value={snipForm.category}
+                onChange={(e) => setSnipForm({ ...snipForm, category: e.target.value })}
+                className="px-2 py-1 rounded-none border outline-none"
+                style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
+              />
+              <input
+                type="text"
+                placeholder="Tags (comma-separated)"
+                value={snipForm.tags}
+                onChange={(e) => setSnipForm({ ...snipForm, tags: e.target.value })}
+                className="px-2 py-1 rounded-none border outline-none"
+                style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
+              />
+            </div>
             <textarea
               rows={2}
               placeholder="C++ snippet code..."
@@ -773,29 +840,118 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
               className="px-2 py-1 rounded-none border outline-none font-mono resize-none"
               style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
             />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!snipForm.name.trim() || !snipForm.code.trim()) return;
+                  const s: CodeSnippet = {
+                    id: createId('snip'),
+                    name: snipForm.name.trim(),
+                    prefix: snipForm.prefix.trim() || 'snip',
+                    description: 'Custom snippet',
+                    code: snipForm.code,
+                    category: snipForm.category.trim() || 'General',
+                    tags: snipForm.tags.split(',').map((t) => t.trim()).filter(Boolean),
+                    isFavorite: false,
+                  };
+                  ctx.updateProject((p) => ({ ...p, snippets: [...p.snippets, s] }));
+                  setSnipForm({ name: '', prefix: '', code: '', category: 'General', tags: '' });
+                }}
+                className="px-3 py-1 rounded-none font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--yuzu-accent)', color: 'var(--yuzu-accent-text)' }}
+              >
+                Add Snippet
+              </button>
+              <input
+                ref={snipFileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    try {
+                      const parsed = JSON.parse(String(reader.result));
+                      const res = validateSnippetsImportJson(parsed);
+                      if (!res.valid) {
+                        setSnipImportNotice(res.error);
+                        return;
+                      }
+                      ctx.updateProject((p) => ({ ...p, snippets: [...res.snippets, ...p.snippets] }));
+                      setSnipImportNotice(`Imported ${res.snippets.length} snippet(s).`);
+                    } catch {
+                      setSnipImportNotice('Invalid JSON file.');
+                    }
+                  };
+                  reader.readAsText(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => snipFileInputRef.current?.click()}
+                className="px-2 py-1 rounded-none border flex items-center gap-1 cursor-pointer"
+                style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
+              >
+                <Upload className="w-3 h-3" aria-hidden="true" />
+                Import
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const json = serializeSnippetsJson(project.snippets);
+                  const blob = new Blob([json], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-snippets.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="px-2 py-1 rounded-none border flex items-center gap-1 cursor-pointer"
+                style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
+              >
+                <Download className="w-3 h-3" aria-hidden="true" />
+                Export
+              </button>
+            </div>
+            {snipImportNotice && (
+              <div className="text-[11px]" style={{ color: 'var(--yuzu-accent)' }}>
+                {snipImportNotice}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Filter snippets by category"
+              value={snipCatFilter}
+              onChange={(e) => setSnipCatFilter(e.target.value)}
+              className="flex-1 px-2 py-1 border outline-none"
+              style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
+            >
+              {snipCategories.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
             <button
               type="button"
-              onClick={() => {
-                if (!snipForm.name.trim() || !snipForm.code.trim()) return;
-                const s: CodeSnippet = {
-                  id: createId('snip'),
-                  name: snipForm.name.trim(),
-                  prefix: snipForm.prefix.trim() || 'snip',
-                  description: 'Custom snippet',
-                  code: snipForm.code,
-                };
-                ctx.updateProject((p) => ({ ...p, snippets: [...p.snippets, s] }));
-                setSnipForm({ name: '', prefix: '', code: '' });
+              onClick={() => setSnipFavOnly((v) => !v)}
+              className="px-2.5 py-1 border cursor-pointer"
+              style={{
+                borderColor: snipFavOnly ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                backgroundColor: snipFavOnly ? 'var(--yuzu-accent-soft)' : 'var(--yuzu-bg)',
               }}
-              className="px-3 py-1 rounded-none font-semibold self-start cursor-pointer"
-              style={{ backgroundColor: 'var(--yuzu-accent)', color: 'var(--yuzu-accent-text)' }}
             >
-              Add Snippet
+              Favorites
             </button>
           </div>
 
           <div className="space-y-2">
-            {project.snippets.map((s) => (
+            {visibleSnippets.map((s) => (
               <div
                 key={s.id}
                 className="p-2.5 rounded-none border flex flex-col gap-1.5"
@@ -804,8 +960,32 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold truncate">
                     {s.name} <span className="font-mono opacity-60">({s.prefix})</span>
+                    {s.category && (
+                      <span className="ml-1.5 text-[10px] font-normal" style={{ color: 'var(--yuzu-text-muted)' }}>
+                        [{s.category}]
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        ctx.updateProject((p) => ({
+                          ...p,
+                          snippets: p.snippets.map((it) =>
+                            it.id === s.id ? { ...it, isFavorite: !it.isFavorite } : it
+                          ),
+                        }))
+                      }
+                      aria-label={s.isFavorite ? `Unfavorite ${s.name}` : `Favorite ${s.name}`}
+                      className="px-1.5 py-0.5 border text-[11px] cursor-pointer"
+                      style={{
+                        borderColor: s.isFavorite ? 'var(--yuzu-yellow)' : 'var(--yuzu-border)',
+                        color: s.isFavorite ? 'var(--yuzu-yellow)' : 'var(--yuzu-text-subtle)',
+                      }}
+                    >
+                      ★
+                    </button>
                     <button
                       type="button"
                       onClick={() => ctx.insertTextIntoActiveEditor(s.code)}
@@ -830,12 +1010,18 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
                     </button>
                   </div>
                 </div>
+                {s.tags && s.tags.length > 0 && (
+                  <div className="text-[10px]" style={{ color: 'var(--yuzu-text-muted)' }}>
+                    Tags: {s.tags.join(', ')}
+                  </div>
+                )}
                 <pre className="font-mono text-[11px] opacity-80 overflow-x-auto max-h-20">{s.code}</pre>
               </div>
             ))}
           </div>
         </div>
       );
+    }
 
     case 'algorithm-templates':
       return (
@@ -2341,6 +2527,26 @@ export function WidgetBodyRenderer({ widget, ctx }: { widget: WidgetInstance; ct
           ))}
         </div>
       );
+
+    case 'ai-assistant':
+      return <AiAssistantWidget ctx={ctx} />;
+
+    case 'global-search':
+      return <GlobalSearchWidget ctx={ctx} />;
+
+    case 'code-outline':
+      return <CodeOutlineWidget ctx={ctx} />;
+
+    case 'diff-viewer':
+      return <DiffViewerWidget ctx={ctx} />;
+
+    case 'git-client':
+      return <GitClientWidget ctx={ctx} />;
+
+    case 'custom-widget': {
+      const def = ctx.settings.customWidgetDefs.find((d) => d.id === widget.customDefId);
+      return <CustomUserWidget widget={widget} def={def} ctx={ctx} />;
+    }
 
     default:
       return null;

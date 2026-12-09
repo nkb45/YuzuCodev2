@@ -38,6 +38,7 @@ import { tags } from '@lezer/highlight';
 import {
   ArrowDown,
   ArrowUp,
+  Bot,
   Eye,
   EyeOff,
   FilePlus2,
@@ -46,8 +47,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { ProjectFile, ThemeDefinition } from '../types';
 import { computeEffectiveThemeColors } from '../data/themes';
+import { ProjectFile, ThemeDefinition } from '../types';
 
 const CPP_KEYWORDS: Completion[] = [
   'alignas', 'alignof', 'and', 'auto', 'bool', 'break', 'case', 'catch', 'char', 'class',
@@ -95,18 +96,18 @@ function buildYuzuCodeTheme(
   fontFamily: string,
   lineHeight: number,
   accentOverride?: string,
-  bgOverride?: string,
+  editorBgOverride?: string,
   textOverride?: string,
   borderOverride?: string
 ) {
   const { colors, isDark } = computeEffectiveThemeColors(themeDef, {
     accentColor: accentOverride,
-    backgroundColor: bgOverride,
+    editorBgColor: editorBgOverride,
     textColor: textOverride,
     borderColor: borderOverride,
   });
 
-  const bg = bgOverride ? colors.background : colors.editorBg;
+  const bg = colors.editorBg;
   const gutterBg = colors.headerBg;
   const gutterText = colors.textSubtle;
   const activeLine = isDark ? 'rgba(250, 204, 21, 0.07)' : 'rgba(217, 119, 6, 0.06)';
@@ -174,6 +175,12 @@ function buildYuzuCodeTheme(
   return [editorTheme, syntaxHighlighting(highlight)];
 }
 
+export interface EditorRegisteredActions {
+  insertText: (txt: string) => void;
+  openSearch: () => void;
+  scrollToLine: (lineNumber: number) => void;
+}
+
 interface CodeEditorPaneProps {
   widgetId: string;
   files: ProjectFile[];
@@ -181,6 +188,7 @@ interface CodeEditorPaneProps {
   activeTabId: string | null;
   themeDef: ThemeDefinition;
   accentOverride?: string;
+  editorBgOverride?: string;
   borderOverride?: string;
   textOverride?: string;
   fontFamily: string;
@@ -200,7 +208,15 @@ interface CodeEditorPaneProps {
   onCreateNewFile: () => void;
   onToggleMinimap: () => void;
   onFormatActiveFile: (fileId: string) => void;
-  registerEditorActions?: (widgetId: string, actions: { insertText: (txt: string) => void; openSearch: () => void }) => void;
+  onCursorPositionChange?: (line: number, col: number) => void;
+  onSendSelectionToAi?: (info: {
+    fileId: string;
+    fileName: string;
+    selection: string;
+    lineFrom: number;
+    lineTo: number;
+  }) => void;
+  registerEditorActions?: (widgetId: string, actions: EditorRegisteredActions) => void;
 }
 
 export function CodeEditorPane({
@@ -210,6 +226,7 @@ export function CodeEditorPane({
   activeTabId,
   themeDef,
   accentOverride,
+  editorBgOverride,
   borderOverride,
   textOverride,
   fontFamily,
@@ -229,6 +246,8 @@ export function CodeEditorPane({
   onCreateNewFile,
   onToggleMinimap,
   onFormatActiveFile,
+  onCursorPositionChange,
+  onSendSelectionToAi,
   registerEditorActions,
 }: CodeEditorPaneProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -249,12 +268,12 @@ export function CodeEditorPane({
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [tabDragOver, setTabDragOver] = useState(false);
   const [cursorInfo, setCursorInfo] = useState({ line: 1, col: 1 });
+  const [hasSelection, setHasSelection] = useState(false);
 
   const openTabs = useMemo(() => {
-    const valid = openTabIds
+    return openTabIds
       .map((id) => files.find((f) => f.id === id))
       .filter((f): f is ProjectFile => Boolean(f));
-    return valid;
   }, [openTabIds, files]);
 
   const activeFile = useMemo(
@@ -268,6 +287,9 @@ export function CodeEditorPane({
   const onUpdateRef = useRef(onUpdateFileContent);
   onUpdateRef.current = onUpdateFileContent;
 
+  const onCursorRef = useRef(onCursorPositionChange);
+  onCursorRef.current = onCursorPositionChange;
+
   const drawMinimap = (view: EditorView) => {
     const canvas = minimapCanvasRef.current;
     if (!canvas) return;
@@ -280,6 +302,7 @@ export function CodeEditorPane({
 
     const { colors, isDark } = computeEffectiveThemeColors(themeDef, {
       accentColor: accentOverride,
+      editorBgColor: editorBgOverride,
       borderColor: borderOverride,
       textColor: textOverride,
     });
@@ -306,7 +329,6 @@ export function CodeEditorPane({
       ctx.fillRect(4 + indentPx, (i - 1) * lineStep + 2, barWidth, Math.max(1, lineStep - 1));
     }
 
-    // Viewport indicator
     const scroller = view.scrollDOM;
     const scrollRatio = scroller.scrollHeight > 0 ? scroller.scrollTop / scroller.scrollHeight : 0;
     const visibleRatio = scroller.scrollHeight > 0 ? scroller.clientHeight / scroller.scrollHeight : 1;
@@ -320,7 +342,6 @@ export function CodeEditorPane({
     ctx.strokeRect(0.5, vpTop + 0.5, width - 1, vpHeight - 1);
   };
 
-  // Initialize CodeMirror 6 instance
   useEffect(() => {
     if (!hostRef.current) return;
 
@@ -341,7 +362,7 @@ export function CodeEditorPane({
         cpp(),
         autocompletion({ override: [cppIdentifierCompletion] }),
         themeCompRef.current.of(
-          buildYuzuCodeTheme(themeDef, fontSize, fontFamily, lineHeight, accentOverride, undefined, textOverride, borderOverride)
+          buildYuzuCodeTheme(themeDef, fontSize, fontFamily, lineHeight, accentOverride, editorBgOverride, textOverride, borderOverride)
         ),
         wrapCompRef.current.of(wordWrap ? EditorView.lineWrapping : []),
         tabSizeCompRef.current.of(indentUnit.of(' '.repeat(tabSize))),
@@ -364,9 +385,12 @@ export function CodeEditorPane({
             onUpdateRef.current(activeFileRef.current.id, update.state.doc.toString());
           }
           if (update.selectionSet || update.docChanged) {
-            const head = update.state.selection.main.head;
-            const line = update.state.doc.lineAt(head);
-            setCursorInfo({ line: line.number, col: head - line.from + 1 });
+            const sel = update.state.selection.main;
+            const line = update.state.doc.lineAt(sel.head);
+            const col = sel.head - line.from + 1;
+            setCursorInfo({ line: line.number, col });
+            setHasSelection(!sel.empty);
+            onCursorRef.current?.(line.number, col);
           }
           if (update.docChanged || update.geometryChanged) {
             drawMinimap(update.view);
@@ -391,11 +415,9 @@ export function CodeEditorPane({
       view.destroy();
       viewRef.current = null;
     };
-    // Mount once per active editor widget
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [widgetId]);
 
-  // Register imperative actions (snippet insertion, search)
   useEffect(() => {
     if (!registerEditorActions) return;
     registerEditorActions(widgetId, {
@@ -410,10 +432,20 @@ export function CodeEditorPane({
         view.focus();
       },
       openSearch: () => setShowSearch(true),
+      scrollToLine: (lineNumber: number) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNumber));
+        const line = view.state.doc.line(clamped);
+        view.dispatch({
+          selection: { anchor: line.from },
+          effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
+        });
+        view.focus();
+      },
     });
   }, [widgetId, registerEditorActions]);
 
-  // Sync external file switches & formatting updates
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -428,14 +460,13 @@ export function CodeEditorPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFile?.id, activeFile?.content]);
 
-  // Reconfigure theme / font / editor behavior dynamically
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
       effects: [
         themeCompRef.current.reconfigure(
-          buildYuzuCodeTheme(themeDef, fontSize, fontFamily, lineHeight, accentOverride, undefined, textOverride, borderOverride)
+          buildYuzuCodeTheme(themeDef, fontSize, fontFamily, lineHeight, accentOverride, editorBgOverride, textOverride, borderOverride)
         ),
         wrapCompRef.current.reconfigure(wordWrap ? EditorView.lineWrapping : []),
         tabSizeCompRef.current.reconfigure(indentUnit.of(' '.repeat(tabSize))),
@@ -452,6 +483,7 @@ export function CodeEditorPane({
   }, [
     themeDef,
     accentOverride,
+    editorBgOverride,
     borderOverride,
     textOverride,
     fontFamily,
@@ -466,7 +498,6 @@ export function CodeEditorPane({
     bracketMatchingEnabled,
   ]);
 
-  // Sync search query with CodeMirror search state
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -486,6 +517,22 @@ export function CodeEditorPane({
     const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     const scroller = view.scrollDOM;
     scroller.scrollTop = ratio * Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  };
+
+  const handleSendToAi = () => {
+    const view = viewRef.current;
+    if (!view || !activeFile || !onSendSelectionToAi) return;
+    const sel = view.state.selection.main;
+    const selectionText = sel.empty ? activeFile.content : view.state.sliceDoc(sel.from, sel.to);
+    const lineFrom = sel.empty ? 1 : view.state.doc.lineAt(sel.from).number;
+    const lineTo = sel.empty ? view.state.doc.lines : view.state.doc.lineAt(sel.to).number;
+    onSendSelectionToAi({
+      fileId: activeFile.id,
+      fileName: activeFile.name,
+      selection: selectionText,
+      lineFrom,
+      lineTo,
+    });
   };
 
   return (
@@ -534,7 +581,7 @@ export function CodeEditorPane({
                   );
                   e.dataTransfer.effectAllowed = 'move';
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-none text-xs border shrink-0"
+                className="flex items-center gap-1.5 px-2.5 py-1 text-xs border shrink-0"
                 style={{
                   backgroundColor: isActive ? 'var(--yuzu-surface)' : 'transparent',
                   borderColor: isActive ? 'var(--yuzu-border)' : 'transparent',
@@ -564,7 +611,7 @@ export function CodeEditorPane({
             onClick={onCreateNewFile}
             title="New C++ file"
             aria-label="New file in editor"
-            className="p-1 rounded-none hover:opacity-80 cursor-pointer shrink-0"
+            className="p-1 hover:opacity-80 cursor-pointer shrink-0"
             style={{ color: 'var(--yuzu-text-muted)' }}
           >
             <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -572,13 +619,29 @@ export function CodeEditorPane({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {activeFile && onSendSelectionToAi && (
+            <button
+              type="button"
+              onClick={handleSendToAi}
+              title={hasSelection ? 'Send selected code to AI Assistant' : 'Send active file to AI Assistant'}
+              className="px-1.5 py-0.5 border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              style={{
+                borderColor: hasSelection ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                backgroundColor: hasSelection ? 'var(--yuzu-accent-soft)' : 'var(--yuzu-surface)',
+                color: hasSelection ? 'var(--yuzu-accent)' : 'var(--yuzu-text-muted)',
+              }}
+            >
+              <Bot className="w-3 h-3" aria-hidden="true" />
+              <span>{hasSelection ? 'Ask AI (Sel)' : 'Ask AI'}</span>
+            </button>
+          )}
           {activeFile && (
             <button
               type="button"
               onClick={() => onFormatActiveFile(activeFile.id)}
               title="Format C++ File"
               aria-label="Format C++ File"
-              className="p-1 rounded-none cursor-pointer"
+              className="p-1 cursor-pointer"
               style={{ color: 'var(--yuzu-text-muted)' }}
             >
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
@@ -589,7 +652,7 @@ export function CodeEditorPane({
             onClick={() => setShowSearch((s) => !s)}
             title="Find & Replace (Ctrl/Cmd+F)"
             aria-label="Toggle Find and Replace"
-            className="p-1 rounded-none cursor-pointer"
+            className="p-1 cursor-pointer"
             style={{
               color: showSearch ? 'var(--yuzu-accent)' : 'var(--yuzu-text-muted)',
             }}
@@ -601,7 +664,7 @@ export function CodeEditorPane({
             onClick={onToggleMinimap}
             title={showMinimap ? 'Hide Minimap' : 'Show Minimap'}
             aria-label={showMinimap ? 'Hide Minimap' : 'Show Minimap'}
-            className="p-1 rounded-none cursor-pointer"
+            className="p-1 cursor-pointer"
             style={{ color: showMinimap ? 'var(--yuzu-accent)' : 'var(--yuzu-text-muted)' }}
           >
             {showMinimap ? <Eye className="w-3.5 h-3.5" aria-hidden="true" /> : <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />}
@@ -624,7 +687,7 @@ export function CodeEditorPane({
             onChange={(e) => setSearchText(e.target.value)}
             placeholder="Find..."
             aria-label="Find text"
-            className="px-2 py-1 rounded-none border text-xs w-36 outline-none font-mono"
+            className="px-2 py-1 border text-xs w-36 outline-none font-mono"
             style={{
               backgroundColor: 'var(--yuzu-surface)',
               borderColor: 'var(--yuzu-border)',
@@ -634,7 +697,7 @@ export function CodeEditorPane({
             type="button"
             onClick={() => viewRef.current && findPrevious(viewRef.current)}
             aria-label="Find previous"
-            className="p-1 rounded-none border cursor-pointer"
+            className="p-1 border cursor-pointer"
             style={{ borderColor: 'var(--yuzu-border)' }}
           >
             <ArrowUp className="w-3 h-3" aria-hidden="true" />
@@ -643,7 +706,7 @@ export function CodeEditorPane({
             type="button"
             onClick={() => viewRef.current && findNext(viewRef.current)}
             aria-label="Find next"
-            className="p-1 rounded-none border cursor-pointer"
+            className="p-1 border cursor-pointer"
             style={{ borderColor: 'var(--yuzu-border)' }}
           >
             <ArrowDown className="w-3 h-3" aria-hidden="true" />
@@ -651,7 +714,7 @@ export function CodeEditorPane({
           <button
             type="button"
             onClick={() => setCaseSensitive((c) => !c)}
-            className="px-1.5 py-0.5 rounded-none border text-[11px] font-mono cursor-pointer"
+            className="px-1.5 py-0.5 border text-[11px] font-mono cursor-pointer"
             style={{
               borderColor: caseSensitive ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
               backgroundColor: caseSensitive ? 'var(--yuzu-accent-soft)' : 'transparent',
@@ -666,7 +729,7 @@ export function CodeEditorPane({
             onChange={(e) => setReplaceText(e.target.value)}
             placeholder="Replace..."
             aria-label="Replace text"
-            className="px-2 py-1 rounded-none border text-xs w-32 outline-none font-mono"
+            className="px-2 py-1 border text-xs w-32 outline-none font-mono"
             style={{
               backgroundColor: 'var(--yuzu-surface)',
               borderColor: 'var(--yuzu-border)',
@@ -675,7 +738,7 @@ export function CodeEditorPane({
           <button
             type="button"
             onClick={() => viewRef.current && replaceNext(viewRef.current)}
-            className="px-2 py-1 rounded-none border text-[11px] cursor-pointer flex items-center gap-1"
+            className="px-2 py-1 border text-[11px] cursor-pointer flex items-center gap-1"
             style={{ borderColor: 'var(--yuzu-border)' }}
           >
             <Replace className="w-3 h-3" aria-hidden="true" />
@@ -684,7 +747,7 @@ export function CodeEditorPane({
           <button
             type="button"
             onClick={() => viewRef.current && replaceAll(viewRef.current)}
-            className="px-2 py-1 rounded-none border text-[11px] cursor-pointer"
+            className="px-2 py-1 border text-[11px] cursor-pointer"
             style={{ borderColor: 'var(--yuzu-border)' }}
           >
             Replace All
@@ -709,7 +772,7 @@ export function CodeEditorPane({
           <button
             type="button"
             onClick={onCreateNewFile}
-            className="px-3 py-1.5 rounded-none text-xs font-semibold cursor-pointer"
+            className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
             style={{ backgroundColor: 'var(--yuzu-accent)', color: 'var(--yuzu-accent-text)' }}
           >
             Create File

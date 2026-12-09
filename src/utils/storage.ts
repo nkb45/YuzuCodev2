@@ -4,6 +4,7 @@ import {
   CppStandard,
   GlobalSettings,
   ProjectData,
+  ProjectTemplateKind,
   ProjectType,
 } from '../types';
 import { DEFAULT_APPEARANCE_OVERRIDES, DEFAULT_SHORTCUTS, validateThemeDefinition } from './themeUtils';
@@ -33,8 +34,25 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   editorAutoIndent: true,
   editorBracketMatching: true,
   defaultLayoutPreset: 'standard-cpp',
+  defaultLayoutId: 'layout-default',
   defaultWidgetRowHeight: 72,
-  sidebarDefaultExpanded: false,
+  sidebarDefaultExpanded: true,
+  activityBarVisible: true,
+  statusBarVisible: true,
+  sidePanelOpen: false,
+  sidePanelPinned: true,
+  sidePanelAutoHide: false,
+  sidePanelWidth: 276,
+  activeActivitySection: 'explorer',
+  defaultPanelHeaderMode: 'standard',
+  workspaceEditMode: false,
+  customLayouts: [],
+  favoriteLayoutIds: ['layout-default', 'layout-competitive'],
+  recentLayoutIds: ['layout-default'],
+  widgetUsageCounts: {},
+  customWidgetDefs: [],
+  aiIncludeSurroundingContext: true,
+  aiRequireReviewConfirm: true,
   startupScreen: 'home',
   lastActiveProjectId: null,
   autoSaveLayout: true,
@@ -45,7 +63,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   autoSaveEnabled: true,
   autoSaveIntervalSec: 3,
   shortcuts: { ...DEFAULT_SHORTCUTS },
-  favoriteWidgetIds: ['code-editor', 'terminal', 'test-case-manager'],
+  favoriteWidgetIds: ['code-editor', 'terminal', 'test-case-manager', 'ai-assistant'],
   recentCommands: [],
   widgetAddOrder: [],
 };
@@ -94,6 +112,16 @@ export function mergeGlobalSettings(raw?: Partial<GlobalSettings> | null): Globa
     favoriteWidgetIds: Array.isArray(src.favoriteWidgetIds)
       ? src.favoriteWidgetIds
       : [...DEFAULT_GLOBAL_SETTINGS.favoriteWidgetIds],
+    customLayouts: Array.isArray(src.customLayouts) ? src.customLayouts : [],
+    favoriteLayoutIds: Array.isArray(src.favoriteLayoutIds)
+      ? src.favoriteLayoutIds
+      : [...DEFAULT_GLOBAL_SETTINGS.favoriteLayoutIds],
+    recentLayoutIds: Array.isArray(src.recentLayoutIds)
+      ? src.recentLayoutIds
+      : [...DEFAULT_GLOBAL_SETTINGS.recentLayoutIds],
+    widgetUsageCounts:
+      src.widgetUsageCounts && typeof src.widgetUsageCounts === 'object' ? src.widgetUsageCounts : {},
+    customWidgetDefs: Array.isArray(src.customWidgetDefs) ? src.customWidgetDefs : [],
     recentCommands: Array.isArray(src.recentCommands) ? src.recentCommands : [],
     widgetAddOrder: Array.isArray(src.widgetAddOrder) ? src.widgetAddOrder : [],
   };
@@ -106,6 +134,30 @@ export function createId(prefix = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const CPP_HELLO_TEMPLATE = `#include <iostream>
+using namespace std;
+
+int main() {
+    cout << "Hello from YuzuCode 3.0!" << endl;
+    return 0;
+}
+`;
+
+const CPP_COMPETITIVE_TEMPLATE = `#include <bits/stdc++.h>
+using namespace std;
+
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+
+    int n;
+    if (cin >> n) {
+        cout << n << "\\n";
+    }
+    return 0;
+}
+`;
+
 export function createEmptyProject(params: {
   name: string;
   description: string;
@@ -113,6 +165,7 @@ export function createEmptyProject(params: {
   icon: string;
   color: string;
   tags: string[];
+  template?: ProjectTemplateKind;
   compilerDefaults?: {
     standard?: CppStandard;
     options?: string;
@@ -122,13 +175,21 @@ export function createEmptyProject(params: {
   defaultRowHeight?: number;
 }): ProjectData {
   const now = Date.now();
+  const tpl = params.template || 'hello-world';
+  const starterCode =
+    tpl === 'competitive'
+      ? CPP_COMPETITIVE_TEMPLATE
+      : tpl === 'hello-world'
+      ? CPP_HELLO_TEMPLATE
+      : '';
+
   const initialFiles =
-    params.type === 'single-file'
+    params.type === 'single-file' || tpl !== 'empty'
       ? [
           {
             id: createId('file'),
             name: 'main.cpp',
-            content: '',
+            content: starterCode,
             order: 0,
             updatedAt: now,
           },
@@ -145,9 +206,12 @@ export function createEmptyProject(params: {
     tags: params.tags.filter(Boolean),
     createdAt: now,
     updatedAt: now,
+    lastOpenedAt: now,
+    isFavorite: false,
     trashedAt: null,
     files: initialFiles,
     activeFileId: initialFiles[0]?.id ?? null,
+    lineEnding: 'LF',
     workspace: {
       panels: [],
       widgets: {},
@@ -172,6 +236,7 @@ export function createEmptyProject(params: {
     sharedMarkdown: '',
     todos: [],
     studyNotes: [],
+    workHistory: [{ id: createId('hist'), timestamp: now, action: 'Project Created', detail: params.name.trim() }],
   };
 }
 
@@ -373,7 +438,7 @@ export function validateBackupPayload(raw: unknown): { valid: true; data: Backup
     valid: true,
     data: {
       app: 'YuzuCode',
-      version: 2,
+      version: 3,
       exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
       settings: mergeGlobalSettings(settingsObj),
       projects: obj.projects as ProjectData[],

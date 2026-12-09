@@ -15,9 +15,23 @@ export const DEFAULT_APPEARANCE_OVERRIDES: AppearanceOverrides = {
   surfaceColor: '',
   borderColor: '',
   textColor: '',
+  sidebarBgColor: '',
+  editorBgColor: '',
+  terminalBgColor: '',
   uiDensity: 'comfortable',
   borderRadius: 0,
   animationsEnabled: true,
+  panelGap: 0,
+  spacingScale: 1,
+  buttonSize: 'md',
+  borderWidth: 1,
+  shadowLevel: 'none',
+  uiFontFamily: "'DM Sans', system-ui, -apple-system, sans-serif",
+  uiFontSize: 13,
+  uiLineHeight: 1.5,
+  uiFontWeight: 400,
+  animationSpeedMs: 160,
+  panelAnimationsEnabled: true,
 };
 
 export const DEFAULT_SHORTCUTS: ShortcutBindingMap = {
@@ -67,16 +81,17 @@ export interface SettingsSearchItem {
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { id: 'set-theme', category: 'appearance', title: 'Active Theme & Theme Store', keywords: 'theme color dark light citrus store', targetElementId: 'setting-appearance-theme' },
-  { id: 'set-accent', category: 'appearance', title: 'Accent Color Override', keywords: 'accent color orange primary hex', targetElementId: 'setting-appearance-colors' },
-  { id: 'set-surface', category: 'appearance', title: 'UI Background, Panel Surface, Border & Text Colors', keywords: 'background surface panel border text color', targetElementId: 'setting-appearance-colors' },
-  { id: 'set-density', category: 'appearance', title: 'UI Density, Border Radius & Animations', keywords: 'density compact spacious radius rounded corners animation motion', targetElementId: 'setting-appearance-layout' },
+  { id: 'set-accent', category: 'appearance', title: 'Accent, Background, Sidebar, Editor & Terminal Colors', keywords: 'accent color orange primary hex sidebar editor terminal', targetElementId: 'setting-appearance-colors' },
+  { id: 'set-layout-ui', category: 'appearance', title: 'UI Radius, Density, Panel Gap, Spacing, Border & Shadow', keywords: 'density compact spacious radius rounded corners gap spacing border shadow button', targetElementId: 'setting-appearance-layout' },
+  { id: 'set-ui-typo', category: 'appearance', title: 'UI Font Family, Font Size, Line Height & Font Weight', keywords: 'ui font typography size weight line height', targetElementId: 'setting-appearance-typography' },
+  { id: 'set-motion', category: 'appearance', title: 'Motion & Panel Animation Speed', keywords: 'animation motion speed panel duration reduce', targetElementId: 'setting-appearance-motion' },
   { id: 'set-font', category: 'editor', title: 'Editor Font Family, Font Size & Line Height', keywords: 'font family size line height monospace jetbrains', targetElementId: 'setting-editor-typography' },
   { id: 'set-indent', category: 'editor', title: 'Indent Width (Tab Size) & Auto Indent', keywords: 'indent tab spaces auto indent', targetElementId: 'setting-editor-behavior' },
   { id: 'set-editor-toggles', category: 'editor', title: 'Minimap, Word Wrap, Line Numbers, Active Line, Bracket Matching', keywords: 'minimap word wrap line numbers active line bracket matching', targetElementId: 'setting-editor-toggles' },
-  { id: 'set-ws-preset', category: 'workspace', title: 'Default Layout & Initial Widget Arrangement', keywords: 'layout preset blank standard competitive widget arrangement', targetElementId: 'setting-workspace-layout' },
-  { id: 'set-ws-size', category: 'workspace', title: 'Default Widget Size & Sidebar Initial State', keywords: 'widget size row height sidebar expanded collapsed', targetElementId: 'setting-workspace-geometry' },
+  { id: 'set-ws-preset', category: 'workspace', title: 'Default Layout Preset & Panel Header Mode', keywords: 'layout preset blank standard competitive widget header mode', targetElementId: 'setting-workspace-layout' },
+  { id: 'set-ws-chrome', category: 'workspace', title: 'Activity Bar, Status Bar, Side Panel Width & Auto-Hide', keywords: 'activity bar status bar sidebar width auto hide pin', targetElementId: 'setting-workspace-geometry' },
   { id: 'set-ws-startup', category: 'workspace', title: 'Startup Screen & Auto-save Layout', keywords: 'startup home last project autosave layout', targetElementId: 'setting-workspace-startup' },
-  { id: 'set-shortcuts', category: 'shortcuts', title: 'Keyboard Shortcuts & Key Rebinding', keywords: 'keyboard shortcut keybinding hotkey reset', targetElementId: 'setting-shortcuts-list' },
+  { id: 'set-shortcuts', category: 'shortcuts', title: 'Keyboard Shortcuts, Conflict Check & JSON Import/Export', keywords: 'keyboard shortcut keybinding hotkey reset import export conflict', targetElementId: 'setting-shortcuts-list' },
   { id: 'set-exec-std', category: 'execution', title: 'Default C++ Standard & Compiler Options', keywords: 'c++17 c++20 c++23 compiler options flags o2 wall', targetElementId: 'setting-execution-compiler' },
   { id: 'set-exec-runtime', category: 'execution', title: 'Execution Timeout & Default Stdin', keywords: 'timeout seconds stdin standard input judge0', targetElementId: 'setting-execution-runtime' },
   { id: 'set-storage-auto', category: 'storage', title: 'Auto Save & Save Interval', keywords: 'autosave interval seconds indexeddb', targetElementId: 'setting-storage-autosave' },
@@ -96,10 +111,6 @@ export function searchSettingsItems(query: string): SettingsSearchItem[] {
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const RGBA_COLOR_RE = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/;
 
-/**
- * Strictly validates CSS color strings (hex or rgb/rgba only).
- * Prevents any CSS injection or executable content.
- */
 export function isValidColorString(val: unknown): val is string {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();
@@ -147,10 +158,6 @@ function sanitizeText(val: unknown, fallback: string, maxLen = 180): string {
   return cleaned ? cleaned.slice(0, maxLen) : fallback;
 }
 
-/**
- * Strictly validates an untrusted JSON payload into a safe ThemeDefinition.
- * Rejects malformed schemas, invalid colors, or non-JSON artifacts.
- */
 export function validateThemeDefinition(
   raw: unknown
 ): { valid: true; theme: ThemeDefinition } | { valid: false; error: string } {
@@ -198,7 +205,6 @@ export function validateThemeDefinition(
       }
       safeColors[key] = val.trim();
     } else {
-      // Derive sensible fallbacks from core fields when optional tokens are omitted
       if (key === 'surfaceAlt' || key === 'sidebarBg' || key === 'headerBg') {
         safeColors[key] = safeColors.surface;
       } else if (key === 'surfaceHover' || key === 'borderStrong') {
@@ -216,8 +222,7 @@ export function validateThemeDefinition(
   }
 
   const rawOrigin = candidate.origin;
-  const origin: ThemeOrigin =
-    rawOrigin === 'community' ? 'community' : 'custom';
+  const origin: ThemeOrigin = rawOrigin === 'community' ? 'community' : 'custom';
 
   const rawTone = candidate.tone;
   const tone: ThemeTone =
@@ -254,10 +259,6 @@ export function validateThemeDefinition(
   };
 }
 
-/**
- * Derives an editable custom theme from any existing Official, Community, or Custom theme
- * without mutating the source theme.
- */
 export function deriveCustomTheme(
   source: ThemeDefinition,
   customName?: string,
@@ -293,10 +294,49 @@ export function serializeThemeExportJson(theme: ThemeDefinition): string {
   );
 }
 
-/**
- * Normalizes a KeyboardEvent into a canonical shortcut string (e.g., "Ctrl+Shift+P").
- * Returns null if only modifier keys were pressed.
- */
+export function serializeShortcutsJson(shortcuts: ShortcutBindingMap): string {
+  return JSON.stringify(
+    {
+      app: 'YuzuCode-Shortcuts',
+      version: 3,
+      shortcuts,
+    },
+    null,
+    2
+  );
+}
+
+export function validateShortcutsJson(
+  raw: unknown
+): { valid: true; shortcuts: ShortcutBindingMap } | { valid: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, error: 'Shortcuts JSON must be an object.' };
+  }
+  const root = raw as Record<string, unknown>;
+  const candidate =
+    root.shortcuts && typeof root.shortcuts === 'object'
+      ? (root.shortcuts as Record<string, unknown>)
+      : root;
+
+  const merged: ShortcutBindingMap = { ...DEFAULT_SHORTCUTS };
+  for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutActionId[]) {
+    if (typeof candidate[key] === 'string' && candidate[key].trim()) {
+      merged[key] = candidate[key].trim().slice(0, 32);
+    }
+  }
+  return { valid: true, shortcuts: merged };
+}
+
+export function findShortcutConflicts(shortcuts: ShortcutBindingMap): Record<string, ShortcutActionId[]> {
+  const map: Record<string, ShortcutActionId[]> = {};
+  for (const [id, combo] of Object.entries(shortcuts) as Array<[ShortcutActionId, string]>) {
+    const norm = combo.trim().toLowerCase();
+    if (!norm) continue;
+    map[norm] = map[norm] ? [...map[norm], id] : [id];
+  }
+  return Object.fromEntries(Object.entries(map).filter(([, ids]) => ids.length > 1));
+}
+
 export function formatKeyboardEventToShortcut(e: {
   key: string;
   ctrlKey: boolean;
@@ -318,7 +358,6 @@ export function formatKeyboardEventToShortcut(e: {
   else if (rawKey.length === 1) normalizedKey = rawKey.toUpperCase();
 
   if (parts.length === 0 && normalizedKey.length === 1) {
-    // Require modifier for plain single characters so normal typing isn't hijacked
     return null;
   }
 

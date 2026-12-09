@@ -17,6 +17,7 @@ export const WIDGET_CATEGORIES: WidgetCategory[] = [
   'Editor & Code',
   'Execution & Development',
   'Competitive Programming',
+  'AI & Git',
   'Notes & Documents',
   'Utilities',
   'Widget Management',
@@ -35,7 +36,7 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
     defaultRowSpan: 6,
     minColSpan: 3,
     minRowSpan: 3,
-    previewHighlights: ['C++17/20/23 syntax highlight', 'Multi-file tabs & split view', 'Find/Replace & Minimap'],
+    previewHighlights: ['C++17/20/23 syntax highlight', 'Multi-file tabs & split view', 'Find/Replace & Send to AI'],
   },
   {
     type: 'file-explorer',
@@ -50,16 +51,52 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
     previewHighlights: ['Single & Multi-file tree', 'Sort by name or modified', 'Open into any editor'],
   },
   {
+    type: 'global-search',
+    name: 'Global Search',
+    category: 'Editor & Code',
+    description: 'Search across all files in your project with Case-Sensitive and Regex filters.',
+    icon: 'FileSearch',
+    defaultColSpan: 4,
+    defaultRowSpan: 4,
+    minColSpan: 3,
+    minRowSpan: 3,
+    previewHighlights: ['Cross-file regex & case match', 'Grouped line matches', 'Click result to jump to line'],
+  },
+  {
+    type: 'code-outline',
+    name: 'Code Outline',
+    category: 'Editor & Code',
+    description: 'Live structural outline of namespaces, structs, classes, and functions in the active file.',
+    icon: 'ListTree',
+    defaultColSpan: 3,
+    defaultRowSpan: 4,
+    minColSpan: 2,
+    minRowSpan: 3,
+    previewHighlights: ['Functions, structs & classes', 'Live line numbers', 'One-click symbol jump'],
+  },
+  {
+    type: 'diff-viewer',
+    name: 'Diff Viewer',
+    category: 'Editor & Code',
+    description: 'Compare any two project files or custom buffers side-by-side with line change highlighting.',
+    icon: 'Diff',
+    defaultColSpan: 6,
+    defaultRowSpan: 4,
+    minColSpan: 3,
+    minRowSpan: 3,
+    previewHighlights: ['Side-by-side LCS line diff', 'Next / Prev change stepping', 'Copy patch summary'],
+  },
+  {
     type: 'code-snippets',
     name: 'Code Snippets',
     category: 'Editor & Code',
-    description: 'Store reusable C++ snippets and insert them directly into the active Code Editor.',
+    description: 'Store reusable C++ snippets with categories/tags and JSON import/export.',
     icon: 'Braces',
     defaultColSpan: 4,
     defaultRowSpan: 4,
     minColSpan: 3,
     minRowSpan: 3,
-    previewHighlights: ['Create, edit, delete snippets', 'One-click editor insert', 'Synced with Terminal CLI'],
+    previewHighlights: ['Categories, tags & favorites', 'One-click editor insert', 'JSON import / export'],
   },
   {
     type: 'algorithm-templates',
@@ -246,7 +283,33 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
     previewHighlights: ['Switch contest problems', 'Per-problem code & cases', 'Custom TL / ML per problem'],
   },
 
-  // D. Notes & Documents
+  // D. AI & Git
+  {
+    type: 'ai-assistant',
+    name: 'AI Assistant',
+    category: 'AI & Git',
+    description: 'Explain, debug, generate, refactor, review code, analyze complexity, and propose layouts with Gemini.',
+    icon: 'Bot',
+    defaultColSpan: 4,
+    defaultRowSpan: 6,
+    minColSpan: 3,
+    minRowSpan: 4,
+    previewHighlights: ['Explain, Debug, Review & Refactor', 'Selection context + diff approval', 'AI Layout Assistant'],
+  },
+  {
+    type: 'git-client',
+    name: 'Git Client',
+    category: 'AI & Git',
+    description: 'Track modified project files, inspect diffs, stage, commit, switch branches, and inspect commit history.',
+    icon: 'GitBranch',
+    defaultColSpan: 4,
+    defaultRowSpan: 5,
+    minColSpan: 3,
+    minRowSpan: 3,
+    previewHighlights: ['Real Git status, diff & stage', 'Commit & branch switching', 'Interactive commit log'],
+  },
+
+  // E. Notes & Documents
   {
     type: 'notepad',
     name: 'Notepad',
@@ -308,7 +371,7 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
     previewHighlights: ['Topic-based notebook', 'Searchable entries', 'Persistent per project'],
   },
 
-  // E. Utilities
+  // F. Utilities
   {
     type: 'calculator',
     name: 'Calculator',
@@ -370,7 +433,7 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
     previewHighlights: ['Memory & time units', 'Dec / Hex / Bin converter', 'Instant conversion'],
   },
 
-  // F. Widget Management
+  // G. Widget Management
   {
     type: 'widget-settings',
     name: 'Widget Settings',
@@ -421,11 +484,19 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
   },
 ];
 
+export const VALID_WIDGET_TYPE_IDS = new Set<WidgetTypeId>([
+  ...WIDGET_CATALOG.map((w) => w.type),
+  'custom-widget',
+]);
+
 export const DEFAULT_SNIPPETS: CodeSnippet[] = [
   {
     id: 'snip-fast-io',
     name: 'Fast I/O Boilerplate',
     prefix: 'fastio',
+    category: 'Competitive',
+    tags: ['io', 'main'],
+    isFavorite: true,
     description: 'Standard competitive programming main template with fast I/O.',
     code: `#include <bits/stdc++.h>
 using namespace std;
@@ -442,6 +513,8 @@ int main() {
     id: 'snip-rep',
     name: 'Loop Macro & Aliases',
     prefix: 'rep',
+    category: 'Macros',
+    tags: ['loop', 'll'],
     description: 'Common 64-bit integer alias and loop helpers.',
     code: `using ll = long long;
 #define rep(i, a, b) for (int i = (a); i < (b); ++i)
@@ -451,6 +524,8 @@ int main() {
     id: 'snip-chminmax',
     name: 'chmin / chmax',
     prefix: 'chmin',
+    category: 'DP Helpers',
+    tags: ['dp', 'template'],
     description: 'Template functions for clean DP transitions.',
     code: `template <class T> bool chmin(T& a, const T& b) { return b < a ? (a = b, true) : false; }
 template <class T> bool chmax(T& a, const T& b) { return a < b ? (a = b, true) : false; }
@@ -599,5 +674,19 @@ long long first_true(long long lo, long long hi, F pred) {
 ];
 
 export function getCatalogItem(type: WidgetTypeId): WidgetCatalogItem {
+  if (type === 'custom-widget') {
+    return {
+      type: 'custom-widget',
+      name: 'Custom Widget',
+      category: 'Widget Management',
+      description: 'User-defined custom workspace widget.',
+      icon: 'Sparkles',
+      defaultColSpan: 4,
+      defaultRowSpan: 4,
+      minColSpan: 2,
+      minRowSpan: 2,
+      previewHighlights: ['User created widget'],
+    };
+  }
   return WIDGET_CATALOG.find((w) => w.type === type) || WIDGET_CATALOG[0];
 }

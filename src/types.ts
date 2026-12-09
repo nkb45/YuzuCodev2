@@ -7,6 +7,34 @@ export type UiDensity = 'compact' | 'comfortable' | 'spacious';
 export type StartupScreen = 'home' | 'last-project';
 export type DefaultLayoutPreset = 'blank' | 'standard-cpp' | 'competitive';
 
+export type LayoutPresetId =
+  | 'default'
+  | 'coding'
+  | 'split-editor'
+  | 'full-stack'
+  | 'competitive-programming'
+  | 'debugging'
+  | 'minimal'
+  | 'writing'
+  | 'testing'
+  | 'custom';
+
+export type ActivitySectionId =
+  | 'explorer'
+  | 'search'
+  | 'widgets'
+  | 'layouts'
+  | 'snippets'
+  | 'problems'
+  | 'themes'
+  | 'git'
+  | 'ai'
+  | 'settings';
+
+export type PanelHeaderMode = 'standard' | 'compact' | 'minimal';
+export type LineEnding = 'LF' | 'CRLF';
+export type ProjectTemplateKind = 'empty' | 'hello-world' | 'competitive';
+
 export interface ThemeColors {
   background: string;
   surface: string;
@@ -55,9 +83,23 @@ export interface AppearanceOverrides {
   surfaceColor: string;
   borderColor: string;
   textColor: string;
+  sidebarBgColor?: string;
+  editorBgColor?: string;
+  terminalBgColor?: string;
   uiDensity: UiDensity;
   borderRadius: number;
   animationsEnabled: boolean;
+  panelGap?: number;
+  spacingScale?: number;
+  buttonSize?: 'sm' | 'md' | 'lg';
+  borderWidth?: number;
+  shadowLevel?: 'none' | 'sm' | 'md';
+  uiFontFamily?: string;
+  uiFontSize?: number;
+  uiLineHeight?: number;
+  uiFontWeight?: number;
+  animationSpeedMs?: number;
+  panelAnimationsEnabled?: boolean;
 }
 
 export type ShortcutActionId =
@@ -82,6 +124,7 @@ export type WidgetCategory =
   | 'Editor & Code'
   | 'Execution & Development'
   | 'Competitive Programming'
+  | 'AI & Git'
   | 'Notes & Documents'
   | 'Utilities'
   | 'Widget Management'
@@ -93,6 +136,9 @@ export type WidgetTypeId =
   | 'file-explorer'
   | 'code-snippets'
   | 'algorithm-templates'
+  | 'global-search'
+  | 'code-outline'
+  | 'diff-viewer'
   // B. Execution & Development
   | 'terminal'
   | 'stdin-input'
@@ -109,23 +155,40 @@ export type WidgetTypeId =
   | 'random-test'
   | 'stress-test'
   | 'problem-manager'
-  // D. Notes & Documents
+  // D. AI & Git
+  | 'ai-assistant'
+  | 'git-client'
+  // E. Notes & Documents
   | 'notepad'
   | 'markdown-editor'
   | 'markdown-preview'
   | 'todo-list'
   | 'study-notes'
-  // E. Utilities
+  // F. Utilities
   | 'calculator'
   | 'char-line-counter'
   | 'color-picker'
   | 'clock'
   | 'unit-converter'
-  // F. Widget Management
+  // G. Widget Management
   | 'widget-settings'
   | 'appearance-customization'
   | 'layout-settings'
-  | 'widget-list';
+  | 'widget-list'
+  // H. Custom User Widgets
+  | 'custom-widget';
+
+export interface CustomWidgetDefinition {
+  id: string;
+  name: string;
+  description: string;
+  category: Exclude<WidgetCategory, 'Favorites'>;
+  icon: string;
+  template: 'note' | 'checklist' | 'snippet-pad';
+  defaultContent: string;
+  defaultColSpan: number;
+  defaultRowSpan: number;
+}
 
 export interface ProjectFile {
   id: string;
@@ -145,6 +208,13 @@ export interface WidgetAppearance {
   opacity: number;
   shadow: 'none' | 'sm' | 'md' | 'lg';
   headerVisible: boolean;
+  headerMode?: PanelHeaderMode;
+  density?: UiDensity;
+  pinned?: boolean;
+  locked?: boolean;
+  minimized?: boolean;
+  autoSave?: boolean;
+  fontSize?: number;
   title: string;
   icon: string;
 }
@@ -152,13 +222,14 @@ export interface WidgetAppearance {
 export interface WidgetInstance {
   id: string;
   type: WidgetTypeId;
+  customDefId?: string;
   appearance: WidgetAppearance;
   state: Record<string, unknown>;
 }
 
 export interface GridPanel {
   id: string;
-  col: number; // 1-12 (0-indexed internally: 0..11)
+  col: number; // 0..11
   row: number; // 0-indexed row
   colSpan: number; // 1..12
   rowSpan: number; // 1..12
@@ -172,6 +243,26 @@ export interface WorkspaceLayout {
   gridGap: number;
   rowHeight: number;
   tightLayoutMigrated?: boolean;
+}
+
+export interface SavedLayoutPanelSlot {
+  col: number;
+  row: number;
+  colSpan: number;
+  rowSpan: number;
+  widgetTypes: WidgetTypeId[];
+  titles?: string[];
+}
+
+export interface SavedLayoutDefinition {
+  id: string;
+  name: string;
+  description: string;
+  presetId: LayoutPresetId;
+  slots: SavedLayoutPanelSlot[];
+  isBuiltin?: boolean;
+  isFavorite?: boolean;
+  updatedAt: number;
 }
 
 export interface TestCase {
@@ -223,6 +314,9 @@ export interface CodeSnippet {
   prefix: string;
   description: string;
   code: string;
+  category?: string;
+  tags?: string[];
+  isFavorite?: boolean;
 }
 
 export interface ProblemItem {
@@ -254,6 +348,13 @@ export interface StudyNote {
   updatedAt: number;
 }
 
+export interface WorkHistoryEntry {
+  id: string;
+  timestamp: number;
+  action: string;
+  detail?: string;
+}
+
 export interface ProjectData {
   id: string;
   name: string;
@@ -264,9 +365,13 @@ export interface ProjectData {
   tags: string[];
   createdAt: number;
   updatedAt: number;
+  lastOpenedAt?: number;
+  isFavorite?: boolean;
   trashedAt: number | null;
   files: ProjectFile[];
   activeFileId: string | null;
+  activeLayoutId?: string;
+  lineEnding?: LineEnding;
   workspace: WorkspaceLayout;
   stdin: string;
   compiler: CompilerConfig;
@@ -280,6 +385,7 @@ export interface ProjectData {
   sharedMarkdown: string;
   todos: TodoItem[];
   studyNotes: StudyNote[];
+  workHistory?: WorkHistoryEntry[];
 }
 
 export interface GlobalSettings {
@@ -301,8 +407,25 @@ export interface GlobalSettings {
   editorAutoIndent: boolean;
   editorBracketMatching: boolean;
   defaultLayoutPreset: DefaultLayoutPreset;
+  defaultLayoutId?: string;
   defaultWidgetRowHeight: number;
   sidebarDefaultExpanded: boolean;
+  activityBarVisible: boolean;
+  statusBarVisible: boolean;
+  sidePanelOpen: boolean;
+  sidePanelPinned: boolean;
+  sidePanelAutoHide: boolean;
+  sidePanelWidth: number;
+  activeActivitySection: ActivitySectionId;
+  defaultPanelHeaderMode: PanelHeaderMode;
+  workspaceEditMode: boolean;
+  customLayouts: SavedLayoutDefinition[];
+  favoriteLayoutIds: string[];
+  recentLayoutIds: string[];
+  widgetUsageCounts: Record<string, number>;
+  customWidgetDefs: CustomWidgetDefinition[];
+  aiIncludeSurroundingContext: boolean;
+  aiRequireReviewConfirm: boolean;
   startupScreen: StartupScreen;
   lastActiveProjectId: string | null;
   autoSaveLayout: boolean;
@@ -320,7 +443,7 @@ export interface GlobalSettings {
 
 export interface BackupPayload {
   app: 'YuzuCode';
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   exportedAt: number;
   settings: GlobalSettings;
   projects: ProjectData[];

@@ -15,12 +15,16 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { STANDARD_LAYOUT_PRESETS } from '../data/layouts';
 import { getAllAvailableThemes } from '../data/themes';
 import {
+  AppearanceOverrides,
   CppStandard,
   DefaultLayoutPreset,
   GlobalSettings,
+  PanelHeaderMode,
   ProjectData,
+  SavedLayoutDefinition,
   ShortcutActionId,
   StartupScreen,
   UiDensity,
@@ -29,10 +33,13 @@ import { DEFAULT_GLOBAL_SETTINGS, estimateStorageFootprint } from '../utils/stor
 import {
   DEFAULT_APPEARANCE_OVERRIDES,
   DEFAULT_SHORTCUTS,
+  findShortcutConflicts,
   formatKeyboardEventToShortcut,
   searchSettingsItems,
+  serializeShortcutsJson,
   SettingsCategoryId,
   SHORTCUT_META,
+  validateShortcutsJson,
 } from '../utils/themeUtils';
 
 interface SettingsPanelProps {
@@ -45,6 +52,7 @@ interface SettingsPanelProps {
   onUpdateSettings: (updater: (prev: GlobalSettings) => GlobalSettings) => void;
   onOpenThemeStore: () => void;
   onApplyLayoutPresetToProject: (preset: DefaultLayoutPreset) => void;
+  onApplySavedLayoutToProject?: (layout: SavedLayoutDefinition) => void;
   onApplyExecutionDefaultsToProject: () => void;
   onExportBackup: () => void;
   onImportBackupFile: (file: File) => void;
@@ -90,6 +98,7 @@ export function SettingsPanel({
   onUpdateSettings,
   onOpenThemeStore,
   onApplyLayoutPresetToProject,
+  onApplySavedLayoutToProject,
   onApplyExecutionDefaultsToProject,
   onExportBackup,
   onImportBackupFile,
@@ -100,6 +109,7 @@ export function SettingsPanel({
   const [category, setCategory] = useState<SettingsCategoryId>('appearance');
   const [searchQuery, setSearchQuery] = useState('');
   const [shortcutFilter, setShortcutFilter] = useState('');
+  const [shortcutNotice, setShortcutNotice] = useState('');
   const [recordingActionId, setRecordingActionId] = useState<ShortcutActionId | null>(null);
   const [highlightSectionId, setHighlightSectionId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState<'category' | 'all-settings' | 'wipe-data' | 'clear-history' | 'empty-trash' | null>(null);
@@ -109,8 +119,35 @@ export function SettingsPanel({
     browserQuotaBytes: number | null;
   } | null>(null);
 
+  const [appearanceSnapshot, setAppearanceSnapshot] = useState<{
+    theme: string;
+    appearance: AppearanceOverrides;
+  } | null>(null);
+
   const importFileRef = useRef<HTMLInputElement | null>(null);
+  const shortcutImportRef = useRef<HTMLInputElement | null>(null);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setAppearanceSnapshot({
+        theme: settings.theme,
+        appearance: { ...settings.appearance },
+      });
+      setShortcutNotice('');
+    } else {
+      setAppearanceSnapshot(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const appearanceDirty = useMemo(() => {
+    if (!appearanceSnapshot) return false;
+    return (
+      appearanceSnapshot.theme !== settings.theme ||
+      JSON.stringify(appearanceSnapshot.appearance) !== JSON.stringify(settings.appearance)
+    );
+  }, [appearanceSnapshot, settings.theme, settings.appearance]);
 
   // Close with Escape (unless currently capturing a keyboard shortcut)
   useEffect(() => {
@@ -228,8 +265,18 @@ export function SettingsPanel({
         return {
           ...prev,
           defaultLayoutPreset: DEFAULT_GLOBAL_SETTINGS.defaultLayoutPreset,
+          defaultLayoutId: DEFAULT_GLOBAL_SETTINGS.defaultLayoutId,
           defaultWidgetRowHeight: DEFAULT_GLOBAL_SETTINGS.defaultWidgetRowHeight,
           sidebarDefaultExpanded: DEFAULT_GLOBAL_SETTINGS.sidebarDefaultExpanded,
+          activityBarVisible: DEFAULT_GLOBAL_SETTINGS.activityBarVisible,
+          statusBarVisible: DEFAULT_GLOBAL_SETTINGS.statusBarVisible,
+          sidePanelPinned: DEFAULT_GLOBAL_SETTINGS.sidePanelPinned,
+          sidePanelAutoHide: DEFAULT_GLOBAL_SETTINGS.sidePanelAutoHide,
+          sidePanelWidth: DEFAULT_GLOBAL_SETTINGS.sidePanelWidth,
+          defaultPanelHeaderMode: DEFAULT_GLOBAL_SETTINGS.defaultPanelHeaderMode,
+          workspaceEditMode: DEFAULT_GLOBAL_SETTINGS.workspaceEditMode,
+          aiIncludeSurroundingContext: DEFAULT_GLOBAL_SETTINGS.aiIncludeSurroundingContext,
+          aiRequireReviewConfirm: DEFAULT_GLOBAL_SETTINGS.aiRequireReviewConfirm,
           startupScreen: DEFAULT_GLOBAL_SETTINGS.startupScreen,
           autoSaveLayout: DEFAULT_GLOBAL_SETTINGS.autoSaveLayout,
         };
@@ -522,6 +569,50 @@ export function SettingsPanel({
             {/* ================= 1. APPEARANCE ================= */}
             {category === 'appearance' && (
               <div className="space-y-5">
+                {appearanceDirty && appearanceSnapshot && (
+                  <div
+                    role="status"
+                    className="border p-2.5 flex flex-wrap items-center justify-between gap-2"
+                    style={{
+                      backgroundColor: 'var(--yuzu-accent-soft)',
+                      borderColor: 'var(--yuzu-accent)',
+                    }}
+                  >
+                    <span className="font-medium text-[11px]">
+                      Live Appearance Preview Active — Keep changes or cancel to revert.
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAppearanceSnapshot({
+                            theme: settings.theme,
+                            appearance: { ...settings.appearance },
+                          })
+                        }
+                        className="px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--yuzu-accent)', color: 'var(--yuzu-accent-text)' }}
+                      >
+                        Apply Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            theme: appearanceSnapshot.theme,
+                            appearance: { ...appearanceSnapshot.appearance },
+                          }))
+                        }
+                        className="px-2.5 py-1 border text-[11px] font-medium cursor-pointer"
+                        style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
+                      >
+                        Cancel & Revert
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <section
                   id="setting-appearance-theme"
                   className="border p-3.5 space-y-3"
@@ -594,24 +685,35 @@ export function SettingsPanel({
                   }}
                 >
                   <div>
-                    <div className="font-semibold">Color Overrides</div>
+                    <div className="font-semibold">Color Overrides (UI, Sidebar, Editor & Terminal)</div>
                     <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
                       Fine-tune individual tokens on top of the active theme, or leave Auto.
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {(
-                      [
-                        { key: 'accentColor', label: 'Accent Color' },
-                        { key: 'backgroundColor', label: 'UI Background' },
-                        { key: 'surfaceColor', label: 'Panel Surface' },
-                        { key: 'borderColor', label: 'Border Color' },
-                        { key: 'textColor', label: 'Text Color' },
-                      ] as const
-                    ).map((item) => {
-                      const val = settings.appearance[item.key];
-                      const pickerVal = /^#[0-9a-fA-F]{6}$/.test(val) ? val : '#D97706';
+                    {(() => {
+                      const availableThemesList = getAllAvailableThemes(settings);
+                      const activeThemeColors =
+                        availableThemesList.find((t) => t.id === settings.theme)?.colors ||
+                        availableThemesList[0]?.colors;
+                      const tokenItems = [
+                        { key: 'accentColor', label: 'Accent Color', fallback: activeThemeColors?.accent || '#D97706' },
+                        { key: 'backgroundColor', label: 'UI Background', fallback: activeThemeColors?.background || '#FCFBF7' },
+                        { key: 'surfaceColor', label: 'Panel Surface', fallback: activeThemeColors?.surface || '#FFFFFF' },
+                        { key: 'sidebarBgColor', label: 'Sidebar Background', fallback: activeThemeColors?.sidebarBg || '#F3EFE1' },
+                        { key: 'editorBgColor', label: 'Editor Background', fallback: activeThemeColors?.editorBg || '#FFFFFF' },
+                        { key: 'terminalBgColor', label: 'Terminal Background', fallback: activeThemeColors?.terminalBg || '#161A15' },
+                        { key: 'borderColor', label: 'Border Color', fallback: activeThemeColors?.border || '#E2DBC5' },
+                        { key: 'textColor', label: 'Text Color', fallback: activeThemeColors?.text || '#1B211A' },
+                      ] as const;
+                      return tokenItems.map((item) => {
+                        const val = settings.appearance[item.key] || '';
+                        const pickerVal = /^#[0-9a-fA-F]{6}$/.test(val)
+                          ? val
+                          : /^#[0-9a-fA-F]{6}$/.test(item.fallback)
+                          ? item.fallback
+                          : '#D97706';
                       return (
                         <div
                           key={item.key}
@@ -657,7 +759,8 @@ export function SettingsPanel({
                           </div>
                         </div>
                       );
-                    })}
+                      });
+                    })()}
                   </div>
                 </section>
 
@@ -700,30 +803,250 @@ export function SettingsPanel({
                     </div>
                   </div>
 
-                  <div>
-                    <label htmlFor="set-border-radius" className="block font-semibold mb-1 tabular-nums">
-                      Border Radius ({settings.appearance.borderRadius}px{settings.appearance.borderRadius === 0 ? ' — Crisp Square' : ''})
-                    </label>
-                    <input
-                      id="set-border-radius"
-                      type="range"
-                      min={0}
-                      max={16}
-                      step={1}
-                      value={settings.appearance.borderRadius}
-                      onChange={(e) =>
-                        onUpdateSettings((s) => ({
-                          ...s,
-                          appearance: { ...s.appearance, borderRadius: Number(e.target.value) },
-                        }))
-                      }
-                      className="w-full"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="set-border-radius" className="block font-semibold mb-1 tabular-nums">
+                        Border Radius ({settings.appearance.borderRadius}px{settings.appearance.borderRadius === 0 ? ' — Crisp Square' : ''})
+                      </label>
+                      <input
+                        id="set-border-radius"
+                        type="range"
+                        min={0}
+                        max={16}
+                        step={1}
+                        value={settings.appearance.borderRadius}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, borderRadius: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-panel-gap" className="block font-semibold mb-1 tabular-nums">
+                        Panel Gap ({settings.appearance.panelGap ?? 0}px)
+                      </label>
+                      <input
+                        id="set-panel-gap"
+                        type="range"
+                        min={0}
+                        max={12}
+                        step={1}
+                        value={settings.appearance.panelGap ?? 0}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, panelGap: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-spacing-scale" className="block font-semibold mb-1 tabular-nums">
+                        Spacing Scale ({(settings.appearance.spacingScale ?? 1).toFixed(2)}x)
+                      </label>
+                      <input
+                        id="set-spacing-scale"
+                        type="range"
+                        min={0.8}
+                        max={1.3}
+                        step={0.05}
+                        value={settings.appearance.spacingScale ?? 1}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, spacingScale: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-border-width" className="block font-semibold mb-1 tabular-nums">
+                        Border Thickness ({settings.appearance.borderWidth ?? 1}px)
+                      </label>
+                      <input
+                        id="set-border-width"
+                        type="range"
+                        min={0}
+                        max={3}
+                        step={1}
+                        value={settings.appearance.borderWidth ?? 1}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, borderWidth: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
                   </div>
 
-                  <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer">
+                  <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <div className="font-semibold">UI Animations</div>
+                      <label htmlFor="set-button-size" className="block font-semibold mb-1">
+                        Button Size
+                      </label>
+                      <select
+                        id="set-button-size"
+                        value={settings.appearance.buttonSize || 'md'}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, buttonSize: e.target.value as 'sm' | 'md' | 'lg' },
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 border outline-none cursor-pointer"
+                        style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
+                      >
+                        <option value="sm">Small (Compact)</option>
+                        <option value="md">Medium (Default)</option>
+                        <option value="lg">Large (Touch Friendly)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-shadow-level" className="block font-semibold mb-1">
+                        Surface Shadow
+                      </label>
+                      <select
+                        id="set-shadow-level"
+                        value={settings.appearance.shadowLevel || 'none'}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, shadowLevel: e.target.value as 'none' | 'sm' | 'md' },
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 border outline-none cursor-pointer"
+                        style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
+                      >
+                        <option value="none">None (Flat Crisp)</option>
+                        <option value="sm">Subtle</option>
+                        <option value="md">Medium Elevation</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+
+                <section
+                  id="setting-appearance-typography"
+                  className="border p-3.5 space-y-3"
+                  style={{
+                    backgroundColor: 'var(--yuzu-bg)',
+                    borderColor: highlightSectionId === 'setting-appearance-typography' ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                  }}
+                >
+                  <div className="font-semibold">UI Typography</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="set-ui-font" className="block font-semibold mb-1">
+                        UI Font Family
+                      </label>
+                      <select
+                        id="set-ui-font"
+                        value={settings.appearance.uiFontFamily || "'DM Sans', system-ui, -apple-system, sans-serif"}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, uiFontFamily: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 border outline-none cursor-pointer"
+                        style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
+                      >
+                        <option value="'DM Sans', system-ui, -apple-system, sans-serif">DM Sans (Default)</option>
+                        <option value="'Plus Jakarta Sans', system-ui, sans-serif">Plus Jakarta Sans</option>
+                        <option value="system-ui, -apple-system, sans-serif">System Sans</option>
+                        <option value="'JetBrains Mono', ui-monospace, monospace">JetBrains Mono</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-ui-weight" className="block font-semibold mb-1">
+                        UI Font Weight ({settings.appearance.uiFontWeight ?? 400})
+                      </label>
+                      <select
+                        id="set-ui-weight"
+                        value={settings.appearance.uiFontWeight ?? 400}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, uiFontWeight: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 border outline-none cursor-pointer"
+                        style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
+                      >
+                        <option value={400}>400 Regular</option>
+                        <option value={500}>500 Medium</option>
+                        <option value={600}>600 Semibold</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-ui-fontsize" className="block font-semibold mb-1 tabular-nums">
+                        UI Font Size ({settings.appearance.uiFontSize ?? 13}px)
+                      </label>
+                      <input
+                        id="set-ui-fontsize"
+                        type="range"
+                        min={11}
+                        max={16}
+                        step={1}
+                        value={settings.appearance.uiFontSize ?? 13}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, uiFontSize: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-ui-lineheight" className="block font-semibold mb-1 tabular-nums">
+                        UI Line Height ({(settings.appearance.uiLineHeight ?? 1.5).toFixed(2)})
+                      </label>
+                      <input
+                        id="set-ui-lineheight"
+                        type="range"
+                        min={1.3}
+                        max={1.8}
+                        step={0.05}
+                        value={settings.appearance.uiLineHeight ?? 1.5}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            appearance: { ...s.appearance, uiLineHeight: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section
+                  id="setting-appearance-motion"
+                  className="border p-3.5 space-y-2.5"
+                  style={{
+                    backgroundColor: 'var(--yuzu-bg)',
+                    borderColor: highlightSectionId === 'setting-appearance-motion' ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                  }}
+                >
+                  <div className="font-semibold">Motion & Animations</div>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div className="font-medium">UI Animations</div>
                       <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
                         Smooth transitions for drawers, tabs, and hover interactions.
                       </div>
@@ -739,6 +1062,44 @@ export function SettingsPanel({
                       }
                     />
                   </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div className="font-medium">Panel Docking & Resize Animations</div>
+                      <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
+                        Animate side panels and docked grid transitions.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.appearance.panelAnimationsEnabled !== false}
+                      onChange={(e) =>
+                        onUpdateSettings((s) => ({
+                          ...s,
+                          appearance: { ...s.appearance, panelAnimationsEnabled: e.target.checked },
+                        }))
+                      }
+                    />
+                  </label>
+                  <div>
+                    <label htmlFor="set-anim-speed" className="block font-semibold mb-1 tabular-nums">
+                      Animation Duration ({settings.appearance.animationSpeedMs ?? 160}ms)
+                    </label>
+                    <input
+                      id="set-anim-speed"
+                      type="range"
+                      min={0}
+                      max={320}
+                      step={20}
+                      value={settings.appearance.animationSpeedMs ?? 160}
+                      onChange={(e) =>
+                        onUpdateSettings((s) => ({
+                          ...s,
+                          appearance: { ...s.appearance, animationSpeedMs: Number(e.target.value) },
+                        }))
+                      }
+                      className="w-full"
+                    />
+                  </div>
                 </section>
               </div>
             )}
@@ -890,61 +1251,97 @@ export function SettingsPanel({
                   }}
                 >
                   <div>
-                    <div className="font-semibold">Default Layout & Initial Widget Arrangement</div>
+                    <div className="font-semibold">Default Layout Preset (10 Built-in + Custom)</div>
                     <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                      Applied when creating new projects, or click below to apply immediately to the active project.
+                      Select the default workspace layout for new projects, or apply any preset to the active project.
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'blank', title: 'Blank Canvas', desc: 'Empty grid workspace' },
-                        { id: 'standard-cpp', title: 'Standard C++', desc: 'Explorer + Editor + Terminal' },
-                        { id: 'competitive', title: 'Competitive CP', desc: 'Editor + Cases + Results + Stdin + Terminal' },
-                      ] as Array<{ id: DefaultLayoutPreset; title: string; desc: string }>
-                    ).map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings((s) => ({ ...s, defaultLayoutPreset: preset.id }))
-                        }
-                        className="p-2.5 border text-left cursor-pointer"
-                        style={{
-                          backgroundColor:
-                            settings.defaultLayoutPreset === preset.id
-                              ? 'var(--yuzu-accent-soft)'
-                              : 'var(--yuzu-surface)',
-                          borderColor:
-                            settings.defaultLayoutPreset === preset.id
-                              ? 'var(--yuzu-accent)'
-                              : 'var(--yuzu-border)',
-                        }}
-                      >
-                        <div className="font-semibold">{preset.title}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                          {preset.desc}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[...STANDARD_LAYOUT_PRESETS, ...settings.customLayouts].map((preset) => {
+                      const selected = (settings.defaultLayoutId || 'layout-default') === preset.id;
+                      return (
+                        <div
+                          key={preset.id}
+                          className="p-2.5 border flex flex-col justify-between gap-2"
+                          style={{
+                            backgroundColor: selected ? 'var(--yuzu-accent-soft)' : 'var(--yuzu-surface)',
+                            borderColor: selected ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                          }}
+                        >
+                          <div>
+                            <div className="font-semibold flex items-center justify-between gap-1">
+                              <span className="truncate">{preset.name}</span>
+                              <span className="text-[10px] font-normal" style={{ color: 'var(--yuzu-text-muted)' }}>
+                                {preset.slots.length} panels
+                              </span>
+                            </div>
+                            <div className="text-[11px] line-clamp-2 mt-0.5" style={{ color: 'var(--yuzu-text-muted)' }}>
+                              {preset.description}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSettings((s) => ({
+                                  ...s,
+                                  defaultLayoutId: preset.id,
+                                  defaultLayoutPreset:
+                                    preset.id === 'layout-minimal'
+                                      ? 'blank'
+                                      : preset.id === 'layout-competitive'
+                                      ? 'competitive'
+                                      : 'standard-cpp',
+                                }))
+                              }
+                              className="px-2 py-1 border text-[11px] font-medium cursor-pointer"
+                              style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
+                            >
+                              {selected ? 'Default' : 'Set Default'}
+                            </button>
+                            {activeProject && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (onApplySavedLayoutToProject) {
+                                    onApplySavedLayoutToProject(preset);
+                                  } else {
+                                    onApplyLayoutPresetToProject(settings.defaultLayoutPreset);
+                                  }
+                                }}
+                                className="px-2 py-1 text-[11px] font-semibold cursor-pointer"
+                                style={{ backgroundColor: 'var(--yuzu-accent)', color: 'var(--yuzu-accent-text)' }}
+                              >
+                                Apply Now
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
 
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      disabled={!activeProject}
-                      onClick={() => onApplyLayoutPresetToProject(settings.defaultLayoutPreset)}
-                      className="px-3 py-1.5 border font-semibold cursor-pointer disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--yuzu-surface)',
-                        borderColor: 'var(--yuzu-border)',
-                      }}
+                  <div>
+                    <label htmlFor="set-panel-headermode" className="block font-semibold mb-1">
+                      Default Panel Header Mode
+                    </label>
+                    <select
+                      id="set-panel-headermode"
+                      value={settings.defaultPanelHeaderMode}
+                      onChange={(e) =>
+                        onUpdateSettings((s) => ({
+                          ...s,
+                          defaultPanelHeaderMode: e.target.value as PanelHeaderMode,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 border outline-none cursor-pointer"
+                      style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
                     >
-                      {activeProject
-                        ? `Apply "${settings.defaultLayoutPreset}" Layout to "${activeProject.name}"`
-                        : 'Open a project to apply preset immediately'}
-                    </button>
+                      <option value="standard">Standard (Full Tab & Action Bar)</option>
+                      <option value="compact">Compact (Slim Header)</option>
+                      <option value="minimal">Minimal (Ultra-Compact Bar)</option>
+                    </select>
                   </div>
                 </section>
 
@@ -956,42 +1353,79 @@ export function SettingsPanel({
                     borderColor: highlightSectionId === 'setting-workspace-geometry' ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
                   }}
                 >
-                  <div>
-                    <label htmlFor="set-ws-rowheight" className="block font-semibold mb-1 tabular-nums">
-                      Default Widget Row Height ({settings.defaultWidgetRowHeight}px)
-                    </label>
-                    <input
-                      id="set-ws-rowheight"
-                      type="range"
-                      min={48}
-                      max={110}
-                      step={4}
-                      value={settings.defaultWidgetRowHeight}
-                      onChange={(e) =>
-                        onUpdateSettings((s) => ({
-                          ...s,
-                          defaultWidgetRowHeight: Number(e.target.value),
-                        }))
-                      }
-                      className="w-full"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="set-ws-rowheight" className="block font-semibold mb-1 tabular-nums">
+                        Widget Row Height ({settings.defaultWidgetRowHeight}px)
+                      </label>
+                      <input
+                        id="set-ws-rowheight"
+                        type="range"
+                        min={48}
+                        max={110}
+                        step={4}
+                        value={settings.defaultWidgetRowHeight}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            defaultWidgetRowHeight: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="set-ws-sidepanel-w" className="block font-semibold mb-1 tabular-nums">
+                        Side Panel Width ({settings.sidePanelWidth}px)
+                      </label>
+                      <input
+                        id="set-ws-sidepanel-w"
+                        type="range"
+                        min={220}
+                        max={520}
+                        step={8}
+                        value={settings.sidePanelWidth}
+                        onChange={(e) =>
+                          onUpdateSettings((s) => ({
+                            ...s,
+                            sidePanelWidth: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
                   </div>
 
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <div>
-                      <div className="font-semibold">Sidebar Initial State</div>
-                      <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                        Start IDE workspaces with the left navigation sidebar expanded.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.sidebarDefaultExpanded}
-                      onChange={(e) =>
-                        onUpdateSettings((s) => ({ ...s, sidebarDefaultExpanded: e.target.checked }))
-                      }
-                    />
-                  </label>
+                  <div className="space-y-2 pt-1">
+                    {(
+                      [
+                        { key: 'activityBarVisible', label: 'Show Activity Bar', desc: 'Display the left vertical icon navigation strip.' },
+                        { key: 'statusBarVisible', label: 'Show Status Bar', desc: 'Display the bottom status bar with Ln/Col, C++ standard, and theme.' },
+                        { key: 'sidePanelPinned', label: 'Pin Side Panel (Dock Mode)', desc: 'Dock Side Panel beside the grid instead of floating over it.' },
+                        { key: 'sidePanelAutoHide', label: 'Auto-Hide Unpinned Side Panel', desc: 'Automatically collapse the Side Panel when clicking the workspace canvas.' },
+                        { key: 'workspaceEditMode', label: 'Workspace Edit Mode', desc: 'Show drag handles, resize grips, and 5-zone docking overlays.' },
+                        { key: 'aiIncludeSurroundingContext', label: 'AI: Include Full File Context', desc: 'Send surrounding C++ file lines along with selected code to AI.' },
+                        { key: 'aiRequireReviewConfirm', label: 'AI: Require Apply Confirmation', desc: 'Preview proposed AI code or layouts before applying to workspace.' },
+                      ] as const
+                    ).map((item) => (
+                      <label key={item.key} className="flex items-center justify-between gap-2 cursor-pointer">
+                        <div>
+                          <div className="font-semibold">{item.label}</div>
+                          <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
+                            {item.desc}
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings[item.key])}
+                          onChange={(e) =>
+                            onUpdateSettings((s) => ({ ...s, [item.key]: e.target.checked }))
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
                 </section>
 
                 <section
@@ -1027,7 +1461,7 @@ export function SettingsPanel({
                     <div>
                       <div className="font-semibold">Auto-Save Widget Layout</div>
                       <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                        Automatically persist drag, resize, and split adjustments to IndexedDB.
+                        Automatically persist drag, resize, and 5-zone dock adjustments to IndexedDB.
                       </div>
                     </div>
                     <input
@@ -1043,89 +1477,177 @@ export function SettingsPanel({
             )}
 
             {/* ================= 4. KEYBOARD & SHORTCUTS ================= */}
-            {category === 'shortcuts' && (
-              <div id="setting-shortcuts-list" className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <input
-                    type="text"
-                    value={shortcutFilter}
-                    onChange={(e) => setShortcutFilter(e.target.value)}
-                    placeholder="Filter shortcuts..."
-                    aria-label="Filter keyboard shortcuts"
-                    className="flex-1 min-w-44 px-2.5 py-1.5 border outline-none"
-                    style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSettings((s) => ({ ...s, shortcuts: { ...DEFAULT_SHORTCUTS } }))
-                    }
-                    className="px-2.5 py-1.5 border font-medium cursor-pointer"
-                    style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
-                  >
-                    Reset Defaults
-                  </button>
-                </div>
-
-                <div className="border divide-y" style={{ borderColor: 'var(--yuzu-border)' }}>
-                  {filteredShortcuts.map((item) => {
-                    const binding = settings.shortcuts[item.id] || DEFAULT_SHORTCUTS[item.id];
-                    const isRecording = recordingActionId === item.id;
-                    const hasConflict = (shortcutConflicts.get(binding.trim().toLowerCase()) || 0) > 1;
-                    return (
-                      <div
-                        key={item.id}
-                        className="p-3 flex items-center justify-between gap-3"
-                        style={{
-                          backgroundColor: isRecording ? 'var(--yuzu-accent-soft)' : 'var(--yuzu-bg)',
-                          borderColor: 'var(--yuzu-border)',
-                        }}
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold flex items-center gap-2">
-                            <span>{item.label}</span>
-                            {hasConflict && (
-                              <span className="text-[10px] font-medium" style={{ color: 'var(--yuzu-red)' }}>
-                                Conflict
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                            {item.description}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <kbd
-                            className="px-2 py-1 border font-mono text-[11px]"
-                            style={{
-                              backgroundColor: 'var(--yuzu-surface)',
-                              borderColor: hasConflict ? 'var(--yuzu-red)' : 'var(--yuzu-border)',
-                            }}
-                          >
-                            {isRecording ? 'Press keys...' : binding}
-                          </kbd>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRecordingActionId((curr) => (curr === item.id ? null : item.id))
+            {category === 'shortcuts' && (() => {
+              const conflictGroups = findShortcutConflicts(settings.shortcuts);
+              const conflictKeys = Object.keys(conflictGroups);
+              return (
+                <div id="setting-shortcuts-list" className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      value={shortcutFilter}
+                      onChange={(e) => setShortcutFilter(e.target.value)}
+                      placeholder="Filter shortcuts..."
+                      aria-label="Filter keyboard shortcuts"
+                      className="flex-1 min-w-40 px-2.5 py-1.5 border outline-none"
+                      style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
+                    />
+                    <input
+                      ref={shortcutImportRef}
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          try {
+                            const parsed = JSON.parse(String(reader.result));
+                            const res = validateShortcutsJson(parsed);
+                            if (!res.valid) {
+                              setShortcutNotice(res.error);
+                              return;
                             }
-                            className="px-2.5 py-1 border font-medium cursor-pointer"
-                            style={{
-                              backgroundColor: isRecording ? 'var(--yuzu-accent)' : 'var(--yuzu-surface)',
-                              color: isRecording ? 'var(--yuzu-accent-text)' : 'var(--yuzu-text)',
-                              borderColor: isRecording ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
-                            }}
-                          >
-                            {isRecording ? 'Cancel' : 'Rebind'}
-                          </button>
+                            onUpdateSettings((s) => ({ ...s, shortcuts: res.shortcuts }));
+                            setShortcutNotice('Imported keyboard shortcuts.');
+                          } catch {
+                            setShortcutNotice('Invalid JSON file.');
+                          }
+                        };
+                        reader.readAsText(f);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => shortcutImportRef.current?.click()}
+                      className="px-2.5 py-1.5 border font-medium flex items-center gap-1 cursor-pointer"
+                      style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
+                    >
+                      <Upload className="w-3 h-3" aria-hidden="true" />
+                      Import
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const json = serializeShortcutsJson(settings.shortcuts);
+                        const blob = new Blob([json], { type: 'application/json' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'yuzucode-shortcuts.json';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setShortcutNotice('Exported shortcuts JSON.');
+                      }}
+                      className="px-2.5 py-1.5 border font-medium flex items-center gap-1 cursor-pointer"
+                      style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings((s) => ({ ...s, shortcuts: { ...DEFAULT_SHORTCUTS } }));
+                        setShortcutNotice('Shortcuts restored to defaults.');
+                      }}
+                      className="px-2.5 py-1.5 border font-medium cursor-pointer"
+                      style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
+                    >
+                      Reset Defaults
+                    </button>
+                  </div>
+
+                  {shortcutNotice && (
+                    <div
+                      className="p-2 border text-[11px]"
+                      style={{ borderColor: 'var(--yuzu-accent)', backgroundColor: 'var(--yuzu-accent-soft)' }}
+                    >
+                      {shortcutNotice}
+                    </div>
+                  )}
+
+                  {conflictKeys.length > 0 && (
+                    <div
+                      role="alert"
+                      className="p-2.5 border text-[11px] space-y-1"
+                      style={{
+                        borderColor: 'var(--yuzu-red)',
+                        backgroundColor: 'var(--yuzu-red-soft)',
+                        color: 'var(--yuzu-red)',
+                      }}
+                    >
+                      <div className="font-semibold">Duplicate Keyboard Shortcut Conflicts Detected:</div>
+                      {conflictKeys.map((combo) => (
+                        <div key={combo} className="font-mono">
+                          {combo}: {conflictGroups[combo].join(', ')}
                         </div>
-                      </div>
-                    );
-                  })}
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="border divide-y" style={{ borderColor: 'var(--yuzu-border)' }}>
+                    {filteredShortcuts.map((item) => {
+                      const binding = settings.shortcuts[item.id] || DEFAULT_SHORTCUTS[item.id];
+                      const isRecording = recordingActionId === item.id;
+                      const hasConflict = (shortcutConflicts.get(binding.trim().toLowerCase()) || 0) > 1;
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3 flex items-center justify-between gap-3"
+                          style={{
+                            backgroundColor: isRecording ? 'var(--yuzu-accent-soft)' : 'var(--yuzu-bg)',
+                            borderColor: 'var(--yuzu-border)',
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold flex items-center gap-2">
+                              <span>{item.label}</span>
+                              {hasConflict && (
+                                <span className="text-[10px] font-medium" style={{ color: 'var(--yuzu-red)' }}>
+                                  Conflict
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
+                              {item.description}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <kbd
+                              className="px-2 py-1 border font-mono text-[11px]"
+                              style={{
+                                backgroundColor: 'var(--yuzu-surface)',
+                                borderColor: hasConflict ? 'var(--yuzu-red)' : 'var(--yuzu-border)',
+                              }}
+                            >
+                              {isRecording ? 'Press keys...' : binding}
+                            </kbd>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRecordingActionId((curr) => (curr === item.id ? null : item.id))
+                              }
+                              className="px-2.5 py-1 border font-medium cursor-pointer"
+                              style={{
+                                backgroundColor: isRecording ? 'var(--yuzu-accent)' : 'var(--yuzu-surface)',
+                                color: isRecording ? 'var(--yuzu-accent-text)' : 'var(--yuzu-text)',
+                                borderColor: isRecording ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                              }}
+                            >
+                              {isRecording ? 'Cancel' : 'Rebind'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* ================= 5. EXECUTION ================= */}
             {category === 'execution' && (
@@ -1431,9 +1953,9 @@ export function SettingsPanel({
                       />
                     </div>
                     <div>
-                      <div className="font-display font-bold text-sm">YuzuCode 2.1.0</div>
+                      <div className="font-display font-bold text-sm">YuzuCode 3.0.0</div>
                       <div className="text-[11px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                        Modular C++ Workspace · Local-First IndexedDB & Judge0 Execution
+                        Build Your Own Workspace · Modular C++ IDE, 5-Zone Docking, Git & Gemini AI
                       </div>
                     </div>
                   </div>
@@ -1443,13 +1965,13 @@ export function SettingsPanel({
                   className="border p-4 space-y-2"
                   style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
                 >
-                  <div className="font-semibold">Changelog — v2.1.0</div>
+                  <div className="font-semibold">Changelog — v3.0.0</div>
                   <ul className="space-y-1 text-[11px] list-disc pl-4" style={{ color: 'var(--yuzu-text-muted)' }}>
-                    <li>Added dedicated Theme Store page with Official, Community, and Custom themes.</li>
-                    <li>Added live Theme Preview & Cancel plus safe JSON theme Import/Export.</li>
-                    <li>Added Custom Theme Editor supporting Preset Mode and 14-token Detailed Edit Mode.</li>
-                    <li>Upgraded Settings into a right-side slide-in drawer with live search and category reset.</li>
-                    <li>Added customizable Keyboard Shortcuts, Appearance overrides, Workspace layout presets, and Execution defaults.</li>
+                    <li>Redesigned IDE Shell with Top Bar, 10-section Activity Bar, Resizable/Pinnable Side Panel, and clickable Status Bar.</li>
+                    <li>Upgraded Widget Workspace with Edit Mode, 5-Zone Visual Docking (Left/Right/Top/Bottom/Center Tab), Maximize, Minimize, Lock, and Pin.</li>
+                    <li>Added 10 Standard Layout Presets, non-destructive Layout Manager, custom layout JSON Import/Export, and Custom Widget Creator.</li>
+                    <li>Added AI Assistant & AI Layout Generator, Global Search, Code Outline, Side-by-Side Diff Viewer, and sandboxed Git Client.</li>
+                    <li>Expanded Appearance customization (Sidebar/Editor/Terminal overrides, UI Typography, Gap/Spacing/Shadow, Live Preview/Revert) and Shortcut Import/Export.</li>
                   </ul>
                 </section>
 

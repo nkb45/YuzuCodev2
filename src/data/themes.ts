@@ -9,8 +9,8 @@ export const OFFICIAL_THEMES: ThemeDefinition[] = [
       'Signature warm ivory canvas with crisp botanical ink typography and vibrant yuzu amber accents.',
     origin: 'official',
     tone: 'light',
-    version: '2.1.0',
-    updatedAt: '2026-12-01',
+    version: '3.0.0',
+    updatedAt: '2026-12-09',
     tags: ['official', 'ivory', 'default', 'high-contrast'],
     colors: {
       background: '#FCFBF7',
@@ -48,8 +48,8 @@ export const OFFICIAL_THEMES: ThemeDefinition[] = [
       'Low-glare charcoal olive workspace with golden yuzu syntax highlights tailored for late-night contests.',
     origin: 'official',
     tone: 'dark',
-    version: '2.1.0',
-    updatedAt: '2026-12-01',
+    version: '3.0.0',
+    updatedAt: '2026-12-09',
     tags: ['official', 'dark', 'olive', 'night'],
     colors: {
       background: '#111411',
@@ -87,8 +87,8 @@ export const OFFICIAL_THEMES: ThemeDefinition[] = [
       'Sunlit golden cream palette infused with energetic tangerine accents and warm editorial borders.',
     origin: 'official',
     tone: 'colorful',
-    version: '2.1.0',
-    updatedAt: '2026-12-01',
+    version: '3.0.0',
+    updatedAt: '2026-12-09',
     tags: ['official', 'citrus', 'warm', 'colorful'],
     colors: {
       background: '#FFF9EB',
@@ -375,7 +375,9 @@ export const CUSTOM_THEME_PRESETS: ThemeColorPreset[] = [
   { id: 'preset-cobalt', name: 'Cobalt Citrus', tone: 'colorful', colors: BUILTIN_COMMUNITY_THEMES[4].colors },
 ];
 
-export function getAllAvailableThemes(settings: Pick<GlobalSettings, 'communityThemes' | 'customThemes'>): ThemeDefinition[] {
+export function getAllAvailableThemes(
+  settings: Pick<GlobalSettings, 'communityThemes' | 'customThemes'>
+): ThemeDefinition[] {
   const byId = new Map<string, ThemeDefinition>();
   for (const t of OFFICIAL_THEMES) byId.set(t.id, t);
   for (const t of BUILTIN_COMMUNITY_THEMES) byId.set(t.id, t);
@@ -452,6 +454,15 @@ export function computeEffectiveThemeColors(
   if (appearance?.textColor) {
     c.text = appearance.textColor;
   }
+  if (appearance?.sidebarBgColor) {
+    c.sidebarBg = appearance.sidebarBgColor;
+  }
+  if (appearance?.editorBgColor) {
+    c.editorBg = appearance.editorBgColor;
+  }
+  if (appearance?.terminalBgColor) {
+    c.terminalBg = appearance.terminalBgColor;
+  }
   const isDark = isHexDark(c.background) || (themeDef.tone === 'dark' && !appearance?.backgroundColor);
   return { colors: c, isDark };
 }
@@ -474,6 +485,7 @@ export function applyThemeToDocument(
   root.style.setProperty('--yuzu-bg', colors.background);
   root.style.setProperty('--yuzu-surface', colors.surface);
   root.style.setProperty('--yuzu-surface-alt', colors.surfaceAlt);
+  root.style.setProperty('--yuzu-surface-secondary', colors.surfaceAlt);
   root.style.setProperty('--yuzu-surface-hover', colors.surfaceHover);
   root.style.setProperty('--yuzu-border', colors.border);
   root.style.setProperty('--yuzu-border-strong', colors.borderStrong);
@@ -505,7 +517,40 @@ export function applyThemeToDocument(
   const densityScale = density === 'compact' ? '0.85' : density === 'spacious' ? '1.15' : '1';
   root.style.setProperty('--yuzu-density-scale', densityScale);
 
+  const panelGap = typeof appearance?.panelGap === 'number' ? Math.max(0, Math.min(16, appearance.panelGap)) : 0;
+  root.style.setProperty('--yuzu-panel-gap', `${panelGap}px`);
+
+  const spacingScale = typeof appearance?.spacingScale === 'number' ? Math.max(0.75, Math.min(1.4, appearance.spacingScale)) : 1;
+  root.style.setProperty('--yuzu-spacing-scale', `${spacingScale}`);
+
+  const borderWidth = typeof appearance?.borderWidth === 'number' ? Math.max(0, Math.min(3, appearance.borderWidth)) : 1;
+  root.style.setProperty('--yuzu-border-width', `${borderWidth}px`);
+
+  const shadowCss =
+    appearance?.shadowLevel === 'md'
+      ? '0 4px 14px rgba(0, 0, 0, 0.10)'
+      : appearance?.shadowLevel === 'sm'
+      ? '0 1px 4px rgba(0, 0, 0, 0.06)'
+      : 'none';
+  root.style.setProperty('--yuzu-shadow', shadowCss);
+
+  if (appearance?.uiFontFamily) {
+    root.style.setProperty('--yuzu-ui-font-family', appearance.uiFontFamily);
+  }
+  const uiFontSize = typeof appearance?.uiFontSize === 'number' ? Math.max(11, Math.min(18, appearance.uiFontSize)) : 13;
+  root.style.setProperty('--yuzu-ui-font-size', `${uiFontSize}px`);
+
+  const uiLineHeight = typeof appearance?.uiLineHeight === 'number' ? Math.max(1.2, Math.min(2, appearance.uiLineHeight)) : 1.5;
+  root.style.setProperty('--yuzu-ui-line-height', `${uiLineHeight}`);
+
+  const uiFontWeight = typeof appearance?.uiFontWeight === 'number' ? Math.max(300, Math.min(700, appearance.uiFontWeight)) : 400;
+  root.style.setProperty('--yuzu-ui-font-weight', `${uiFontWeight}`);
+
   const animEnabled = appearance?.animationsEnabled !== false;
   root.setAttribute('data-animations', animEnabled ? 'on' : 'off');
-  root.style.setProperty('--yuzu-motion-ms', animEnabled ? '150ms' : '0ms');
+  const speedMs = typeof appearance?.animationSpeedMs === 'number' ? Math.max(0, Math.min(400, appearance.animationSpeedMs)) : 160;
+  root.style.setProperty('--yuzu-motion-ms', animEnabled ? `${speedMs}ms` : '0ms');
+
+  const panelAnim = appearance?.panelAnimationsEnabled !== false && animEnabled;
+  root.setAttribute('data-panel-animations', panelAnim ? 'on' : 'off');
 }

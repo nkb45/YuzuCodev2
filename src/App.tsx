@@ -1,34 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronRight,
-  Command as CommandIcon,
-  Home,
-  LayoutGrid,
-  Palette,
-  Play,
-  Save,
-  Settings,
-} from 'lucide-react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import { EditorRegisteredActions } from './components/CodeEditorPane';
 import { CommandPalette, PaletteCommand } from './components/CommandPalette';
 import { HomeView } from './components/HomeView';
+import { ActivityBarAndSidePanel, IdeStatusBar, IdeTopBar } from './components/IdeShellChrome';
 import { SettingsPanel } from './components/SettingsPanel';
 import { ThemeStoreView } from './components/ThemeStoreView';
-import { IdeActionsContext, WidgetBodyRenderer } from './components/WidgetsContent';
+import {
+  IdeActionsContext,
+  PendingAiSelectionInfo,
+  WidgetBodyRenderer,
+} from './components/WidgetsContent';
 import { WidgetStoreModal } from './components/WidgetStoreModal';
 import { WidgetWorkspace } from './components/WidgetWorkspace';
 import { getCatalogItem, WIDGET_CATALOG } from './data/catalog';
+import {
+  buildWorkspaceFromSavedLayout,
+  mapLegacyPresetToLayoutId,
+  STANDARD_LAYOUT_PRESETS,
+} from './data/layouts';
 import { applyThemeToDocument, resolveEffectiveTheme } from './data/themes';
 import {
   BackupPayload,
+  CustomWidgetDefinition,
   DefaultLayoutPreset,
   ExecutionRecord,
   GlobalSettings,
   GridPanel,
   ProjectData,
   ProjectFile,
+  ProjectTemplateKind,
   ProjectType,
+  SavedLayoutDefinition,
   TestCaseResult,
   ThemeDefinition,
   WidgetInstance,
@@ -67,7 +70,6 @@ export default function App() {
   const [isLoaded, setIsLoaded] = useState(false);
 
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [showStore, setShowStore] = useState(false);
   const [showThemeStore, setShowThemeStore] = useState(false);
   const [showGlobalSettings, setShowGlobalSettings] = useState(false);
@@ -78,13 +80,18 @@ export default function App() {
   const [showWidgetSettingsPanel, setShowWidgetSettingsPanel] = useState(false);
 
   const [executionPhase, setExecutionPhase] = useState<'idle' | 'compiling' | 'running'>('idle');
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [cursorPosition, setCursorPosition] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const [pendingAiSelection, setPendingAiSelection] = useState<PendingAiSelectionInfo | null>(null);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
   const [importError, setImportError] = useState('');
 
-  const editorActionsRef = useRef<Record<string, { insertText: (t: string) => void; openSearch: () => void }>>({});
+  const editorActionsRef = useRef<Record<string, EditorRegisteredActions>>({});
   const autosaveTimerRef = useRef<number | null>(null);
   const dirtyProjectRef = useRef<ProjectData | null>(null);
+  const activeExecAbortRef = useRef<AbortController | null>(null);
+  const pendingScrollRef = useRef<{ fileId: string; line: number } | null>(null);
 
   const showNotice = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -105,7 +112,6 @@ export default function App() {
         if (!mounted) return;
         setProjects(loadedProjects);
         setSettings(loadedSettings);
-        setSidebarExpanded(loadedSettings.sidebarDefaultExpanded);
         if (
           loadedSettings.startupScreen === 'last-project' &&
           loadedSettings.lastActiveProjectId &&
@@ -155,21 +161,86 @@ export default function App() {
     [showNotice]
   );
 
+  const allAvailableLayouts = useMemo(
+    () => [...STANDARD_LAYOUT_PRESETS, ...settings.customLayouts],
+    [settings.customLayouts]
+  );
+
   const openProjectById = useCallback(
-    (pid: string) => {
+    (pid: string, layoutId?: string) => {
+      const targetLayout = layoutId
+        ? allAvailableLayouts.find((l) => l.id === layoutId) || null
+        : null;
+      const now = Date.now();
+      let updatedToSave: ProjectData | null = null;
+
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== pid) return p;
+          let nextWorkspace = p.workspace;
+          let nextActiveLayoutId = p.activeLayoutId;
+          const nextHistory = [...(p.workHistory || [])];
+
+          if (targetLayout) {
+            nextWorkspace = buildWorkspaceFromSavedLayout({
+              layout: targetLayout,
+              files: p.files,
+              rowHeight: settings.defaultWidgetRowHeight,
+              headerMode: settings.defaultPanelHeaderMode,
+              existingWorkspace: p.workspace,
+              preserveWidgetStates: true,
+            });
+            nextActiveLayoutId = targetLayout.id;
+            nextHistory.unshift({
+              id: createId('hist'),
+              timestamp: now,
+              action: 'Opened with Layout',
+              detail: targetLayout.name,
+            });
+          } else {
+            nextHistory.unshift({
+              id: createId('hist'),
+              timestamp: now,
+              action: 'Opened Project',
+              detail: p.name,
+            });
+          }
+
+          updatedToSave = {
+            ...p,
+            lastOpenedAt: now,
+            workspace: nextWorkspace,
+            activeLayoutId: nextActiveLayoutId,
+            workHistory: nextHistory.slice(0, 30),
+          };
+          return updatedToSave;
+        })
+      );
+
+      if (updatedToSave) {
+        void saveProjectToDb(updatedToSave).catch(() => undefined);
+      }
+
       setActiveProjectId(pid);
-      setSidebarExpanded(settings.sidebarDefaultExpanded);
       setShowWidgetSettingsPanel(false);
       setSettingsPanelWidgetId(null);
-      updateGlobalSettings((s) => ({ ...s, lastActiveProjectId: pid }));
+      setPendingAiSelection(null);
+      updateGlobalSettings((s) => ({
+        ...s,
+        lastActiveProjectId: pid,
+        recentLayoutIds: targetLayout
+          ? [targetLayout.id, ...s.recentLayoutIds.filter((id) => id !== targetLayout.id)].slice(0, 8)
+          : s.recentLayoutIds,
+      }));
     },
-    [settings.sidebarDefaultExpanded, updateGlobalSettings]
+    [allAvailableLayouts, settings.defaultWidgetRowHeight, settings.defaultPanelHeaderMode, updateGlobalSettings]
   );
 
   // Configurable debounced auto-save for project edits
   const scheduleProjectSave = useCallback(
     (projectToSave: ProjectData) => {
       dirtyProjectRef.current = projectToSave;
+      setSaveStatus('saving');
       if (autosaveTimerRef.current) {
         window.clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
@@ -182,8 +253,10 @@ export default function App() {
         void saveProjectToDb(target)
           .then(() => {
             dirtyProjectRef.current = null;
+            setSaveStatus('saved');
           })
           .catch((err) => {
+            setSaveStatus('error');
             showNotice('err', `Auto-save failed: ${err instanceof Error ? err.message : 'IndexedDB write error'}`);
           });
       }, delayMs);
@@ -199,13 +272,16 @@ export default function App() {
         window.clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
       }
+      setSaveStatus('saving');
       try {
         await saveProjectToDb(target);
         dirtyProjectRef.current = null;
+        setSaveStatus('saved');
         if (!explicitProject) {
           showNotice('ok', 'Project saved to IndexedDB.');
         }
       } catch (err: unknown) {
+        setSaveStatus('error');
         showNotice('err', `Save failed: ${err instanceof Error ? err.message : 'IndexedDB error'}`);
       }
     },
@@ -247,62 +323,61 @@ export default function App() {
     [updateActiveProject]
   );
 
+  const applySavedLayout = useCallback(
+    (layout: SavedLayoutDefinition, preserveStates = true) => {
+      if (!activeProject) return;
+      const nextWorkspace = buildWorkspaceFromSavedLayout({
+        layout,
+        files: activeProject.files,
+        rowHeight: settings.defaultWidgetRowHeight,
+        headerMode: settings.defaultPanelHeaderMode,
+        existingWorkspace: activeProject.workspace,
+        preserveWidgetStates: preserveStates,
+      });
+      updateActiveProject((p) => ({
+        ...p,
+        activeLayoutId: layout.id,
+        workspace: nextWorkspace,
+        workHistory: [
+          {
+            id: createId('hist'),
+            timestamp: Date.now(),
+            action: 'Applied Layout',
+            detail: layout.name,
+          },
+          ...(p.workHistory || []),
+        ].slice(0, 30),
+      }));
+      updateGlobalSettings((s) => ({
+        ...s,
+        recentLayoutIds: [layout.id, ...s.recentLayoutIds.filter((id) => id !== layout.id)].slice(0, 8),
+      }));
+      showNotice('ok', `Applied layout "${layout.name}".`);
+    },
+    [
+      activeProject,
+      settings.defaultWidgetRowHeight,
+      settings.defaultPanelHeaderMode,
+      updateActiveProject,
+      updateGlobalSettings,
+      showNotice,
+    ]
+  );
+
   const buildWorkspaceFromPreset = useCallback(
     (preset: DefaultLayoutPreset, files: ProjectFile[], rowHeight: number): WorkspaceLayout => {
-      const types: WidgetTypeId[] =
-        preset === 'standard-cpp'
-          ? ['file-explorer', 'code-editor', 'terminal']
-          : preset === 'competitive'
-          ? ['code-editor', 'test-case-manager', 'terminal', 'stdin-input', 'test-results']
-          : [];
-
-      let panels: GridPanel[] = [];
-      const widgets: Record<string, WidgetInstance> = {};
-      const activeFid = files[0]?.id ?? null;
-
-      for (const wType of types) {
-        const cat = getCatalogItem(wType);
-        const wid = createId('w');
-        const state: Record<string, unknown> =
-          wType === 'code-editor'
-            ? { openTabIds: activeFid ? [activeFid] : [], activeTabId: activeFid }
-            : {};
-        widgets[wid] = {
-          id: wid,
-          type: wType,
-          appearance: {
-            backgroundColor: '',
-            textColor: '',
-            borderColor: '',
-            borderWidth: 1,
-            borderRadius: 0,
-            opacity: 1,
-            shadow: 'none',
-            headerVisible: true,
-            title: cat.name,
-            icon: cat.icon,
-          },
-          state,
-        };
-        panels = addPanelTiled(panels, {
-          panelId: createId('panel'),
-          widgetId: wid,
-          widgetType: wType,
-          defaultColSpan: cat.defaultColSpan,
-          defaultRowSpan: cat.defaultRowSpan,
-          totalCols: 12,
-        });
-      }
-
-      return {
-        panels,
-        widgets,
-        gridGap: 0,
+      const mappedId = mapLegacyPresetToLayoutId(preset);
+      const found =
+        allAvailableLayouts.find((l) => l.id === mappedId) || STANDARD_LAYOUT_PRESETS[0];
+      return buildWorkspaceFromSavedLayout({
+        layout: found,
+        files,
         rowHeight,
-        tightLayoutMigrated: true,
-      };
+        headerMode: settings.defaultPanelHeaderMode,
+        preserveWidgetStates: false,
+      });
     },
-    []
+    [allAvailableLayouts, settings.defaultPanelHeaderMode]
   );
 
   // Project Management handlers
@@ -313,9 +388,17 @@ export default function App() {
     icon: string;
     color: string;
     tags: string[];
+    template: ProjectTemplateKind;
+    initialLayoutId: string;
   }) => {
     const baseProj = createEmptyProject({
-      ...data,
+      name: data.name,
+      description: data.description,
+      type: data.type,
+      icon: data.icon,
+      color: data.color,
+      tags: data.tags,
+      template: data.template,
       compilerDefaults: {
         standard: settings.defaultCppStandard,
         options: settings.defaultCompilerOptions,
@@ -324,14 +407,28 @@ export default function App() {
       },
       defaultRowHeight: settings.defaultWidgetRowHeight,
     });
-    const workspace = buildWorkspaceFromPreset(
-      settings.defaultLayoutPreset,
-      baseProj.files,
-      settings.defaultWidgetRowHeight
-    );
-    const proj: ProjectData = { ...baseProj, workspace };
+    const fallbackLayoutId =
+      data.initialLayoutId || settings.defaultLayoutId || mapLegacyPresetToLayoutId(settings.defaultLayoutPreset);
+    const chosenLayout =
+      allAvailableLayouts.find((l) => l.id === fallbackLayoutId) || STANDARD_LAYOUT_PRESETS[0];
+    const workspace = buildWorkspaceFromSavedLayout({
+      layout: chosenLayout,
+      files: baseProj.files,
+      rowHeight: settings.defaultWidgetRowHeight,
+      headerMode: settings.defaultPanelHeaderMode,
+      preserveWidgetStates: false,
+    });
+    const proj: ProjectData = {
+      ...baseProj,
+      activeLayoutId: chosenLayout.id,
+      workspace,
+    };
 
     setProjects((prev) => [proj, ...prev]);
+    updateGlobalSettings((s) => ({
+      ...s,
+      recentLayoutIds: [chosenLayout.id, ...s.recentLayoutIds.filter((id) => id !== chosenLayout.id)].slice(0, 8),
+    }));
     try {
       await saveProjectToDb(proj);
       showNotice('ok', `Created project "${proj.name}".`);
@@ -339,6 +436,95 @@ export default function App() {
       showNotice('err', `Failed to save project: ${err instanceof Error ? err.message : 'IndexedDB error'}`);
     }
   };
+
+  const handleRenameProject = useCallback(
+    async (projectId: string, rawName: string) => {
+      const nextName = rawName.trim();
+      if (!nextName) return;
+      let updated: ProjectData | null = null;
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== projectId) return p;
+          updated = { ...p, name: nextName, updatedAt: Date.now() };
+          return updated;
+        })
+      );
+      if (updated) {
+        await saveProjectToDb(updated).catch(() => showNotice('err', 'Failed to rename project.'));
+        showNotice('ok', `Renamed project to "${nextName}".`);
+      }
+    },
+    [showNotice]
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (projectId: string) => {
+      const orig = projects.find((p) => p.id === projectId);
+      if (!orig) return;
+      const now = Date.now();
+      const copy: ProjectData = {
+        ...JSON.parse(JSON.stringify(orig)),
+        id: createId('proj'),
+        name: `${orig.name} (Copy)`,
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+        isFavorite: false,
+        trashedAt: null,
+        workHistory: [
+          {
+            id: createId('hist'),
+            timestamp: now,
+            action: 'Duplicated Project',
+            detail: `From ${orig.name}`,
+          },
+        ],
+      };
+      setProjects((prev) => [copy, ...prev]);
+      await saveProjectToDb(copy).catch(() => showNotice('err', 'Failed to save duplicated project.'));
+      showNotice('ok', `Duplicated "${orig.name}".`);
+    },
+    [projects, showNotice]
+  );
+
+  const handleToggleFavoriteProject = useCallback(
+    async (projectId: string) => {
+      let updated: ProjectData | null = null;
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== projectId) return p;
+          updated = { ...p, isFavorite: !p.isFavorite };
+          return updated;
+        })
+      );
+      if (updated) {
+        await saveProjectToDb(updated).catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const handleExportProjectJson = useCallback(
+    (projectId: string) => {
+      const proj = projects.find((p) => p.id === projectId);
+      if (!proj) return;
+      const payload = {
+        app: 'YuzuCode-Project',
+        version: 3,
+        exportedAt: Date.now(),
+        project: proj,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${proj.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'project'}.yuzucode.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showNotice('ok', `Exported "${proj.name}" as JSON.`);
+    },
+    [projects, showNotice]
+  );
 
   const handleMoveToTrash = async (projectId: string) => {
     let updated: ProjectData | null = null;
@@ -404,13 +590,14 @@ export default function App() {
           opacity: 1,
           shadow: 'none',
           headerVisible: true,
+          headerMode: settings.defaultPanelHeaderMode,
           title: cat.name,
           icon: cat.icon,
         },
         state: baseState,
       };
     },
-    [activeProject]
+    [activeProject, settings.defaultPanelHeaderMode]
   );
 
   const addWidgetToWorkspace = useCallback(
@@ -456,9 +643,71 @@ export default function App() {
       updateGlobalSettings((s) => ({
         ...s,
         widgetAddOrder: [...s.widgetAddOrder.filter((t) => t !== type), type],
+        widgetUsageCounts: {
+          ...s.widgetUsageCounts,
+          [type]: (s.widgetUsageCounts[type] || 0) + 1,
+        },
       }));
     },
     [activeProject, createWidgetInstance, updateActiveProject, updateGlobalSettings]
+  );
+
+  const handleAddCustomWidget = useCallback(
+    (def: CustomWidgetDefinition) => {
+      if (!activeProject) return;
+      const wid = createId('w');
+      const instance: WidgetInstance = {
+        id: wid,
+        type: 'custom-widget',
+        customDefId: def.id,
+        appearance: {
+          backgroundColor: '',
+          textColor: '',
+          borderColor: '',
+          borderWidth: 1,
+          borderRadius: 0,
+          opacity: 1,
+          shadow: 'none',
+          headerVisible: true,
+          headerMode: settings.defaultPanelHeaderMode,
+          title: def.name,
+          icon: def.icon,
+        },
+        state: {
+          content: def.defaultContent || '',
+          items: [],
+        },
+      };
+
+      updateActiveProject((p) => {
+        const nextPanels = addPanelTiled(p.workspace.panels, {
+          panelId: createId('panel'),
+          widgetId: wid,
+          widgetType: 'custom-widget',
+          defaultColSpan: def.defaultColSpan || 4,
+          defaultRowSpan: def.defaultRowSpan || 4,
+          totalCols: 12,
+        });
+        return {
+          ...p,
+          workspace: {
+            ...p.workspace,
+            widgets: { ...p.workspace.widgets, [wid]: instance },
+            panels: nextPanels,
+          },
+        };
+      });
+
+      updateGlobalSettings((s) => ({
+        ...s,
+        widgetAddOrder: [...s.widgetAddOrder.filter((t) => t !== 'custom-widget'), 'custom-widget'],
+        widgetUsageCounts: {
+          ...s.widgetUsageCounts,
+          [def.id]: (s.widgetUsageCounts[def.id] || 0) + 1,
+        },
+      }));
+    },
+    [activeProject, settings.defaultPanelHeaderMode, updateActiveProject, updateGlobalSettings]
   );
 
   const duplicateWidget = useCallback(
@@ -697,10 +946,73 @@ export default function App() {
   );
 
   const registerEditorActions = useCallback(
-    (widgetId: string, actions: { insertText: (txt: string) => void; openSearch: () => void }) => {
+    (widgetId: string, actions: EditorRegisteredActions) => {
       editorActionsRef.current[widgetId] = actions;
     },
     []
+  );
+
+  const jumpToFileLine = useCallback(
+    (fileId: string, lineNumber: number) => {
+      if (!activeProject) return;
+      pendingScrollRef.current = { fileId, line: Math.max(1, lineNumber) };
+
+      const editors = Object.values(activeProject.workspace.widgets).filter(
+        (w) => w.type === 'code-editor'
+      );
+      if (editors.length === 0) {
+        addWidgetToWorkspace('code-editor', undefined, undefined, {
+          openTabIds: [fileId],
+          activeTabId: fileId,
+        });
+        updateActiveProject((p) => ({ ...p, activeFileId: fileId }));
+        return;
+      }
+
+      const firstEditor = editors[0];
+      if (activeProject.activeFileId === fileId && firstEditor.state.activeTabId === fileId) {
+        editorActionsRef.current[firstEditor.id]?.scrollToLine(Math.max(1, lineNumber));
+        pendingScrollRef.current = null;
+        return;
+      }
+      selectFileInEditor(fileId);
+    },
+    [activeProject, addWidgetToWorkspace, selectFileInEditor, updateActiveProject]
+  );
+
+  // Flush queued scroll-to-line after switching file or mounting a code editor widget
+  useEffect(() => {
+    const pending = pendingScrollRef.current;
+    if (!pending || !activeProject || activeProject.activeFileId !== pending.fileId) return;
+    const firstEditor = Object.values(activeProject.workspace.widgets).find(
+      (w) => w.type === 'code-editor'
+    );
+    if (!firstEditor) return;
+    const raf = window.requestAnimationFrame(() => {
+      const act = editorActionsRef.current[firstEditor.id];
+      if (act) {
+        act.scrollToLine(pending.line);
+        pendingScrollRef.current = null;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeProject]);
+
+  const handleSendSelectionToAi = useCallback(
+    (info: PendingAiSelectionInfo) => {
+      setPendingAiSelection(info);
+      const hasAiWidgetOnCanvas =
+        activeProject &&
+        Object.values(activeProject.workspace.widgets).some((w) => w.type === 'ai-assistant');
+      if (!hasAiWidgetOnCanvas) {
+        updateGlobalSettings((s) => ({
+          ...s,
+          sidePanelOpen: true,
+          activeActivitySection: 'ai',
+        }));
+      }
+    },
+    [activeProject, updateGlobalSettings]
   );
 
   const insertTextIntoActiveEditor = useCallback(
@@ -717,13 +1029,23 @@ export default function App() {
     [activeProject, showNotice]
   );
 
+  const handleStopExecution = useCallback(() => {
+    if (activeExecAbortRef.current) {
+      activeExecAbortRef.current.abort();
+      activeExecAbortRef.current = null;
+    }
+    setExecutionPhase('idle');
+    showNotice('ok', 'Execution stopped.');
+  }, [showNotice]);
+
   // Judge0 CE Execution Engine (Backend Proxy)
   const callJudge0Endpoint = useCallback(
     async (
       sourceCode: string,
       stdin: string,
       compileOnly: boolean,
-      projSnapshot: ProjectData
+      projSnapshot: ProjectData,
+      signal?: AbortSignal
     ): Promise<ExecutionRecord> => {
       const endpoint = compileOnly ? '/api/judge0/compile' : '/api/judge0/run';
       const activeFile =
@@ -732,6 +1054,7 @@ export default function App() {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({
           sourceCode,
           stdin,
@@ -797,14 +1120,24 @@ export default function App() {
         return null;
       }
 
-      setExecutionPhase(compileOnly ? 'compiling' : 'compiling');
+      activeExecAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeExecAbortRef.current = controller;
+
+      setExecutionPhase('compiling');
       const timer = window.setTimeout(() => {
-        if (!compileOnly) setExecutionPhase('running');
+        if (!compileOnly && !controller.signal.aborted) setExecutionPhase('running');
       }, 450);
 
       try {
         const stdinToUse = customStdin !== undefined ? customStdin : activeProject.stdin;
-        const record = await callJudge0Endpoint(activeFile.content, stdinToUse, compileOnly, activeProject);
+        const record = await callJudge0Endpoint(
+          activeFile.content,
+          stdinToUse,
+          compileOnly,
+          activeProject,
+          controller.signal
+        );
         updateActiveProject((p) => ({
           ...p,
           lastExecution: record,
@@ -815,11 +1148,17 @@ export default function App() {
         }
         return record;
       } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return null;
+        }
         const msg = err instanceof Error ? err.message : 'Network error calling Judge0 proxy.';
         showNotice('err', msg);
         return null;
       } finally {
         window.clearTimeout(timer);
+        if (activeExecAbortRef.current === controller) {
+          activeExecAbortRef.current = null;
+        }
         setExecutionPhase('idle');
       }
     },
@@ -845,13 +1184,24 @@ export default function App() {
         return;
       }
 
+      activeExecAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeExecAbortRef.current = controller;
+
       setExecutionPhase('running');
       const results: TestCaseResult[] = [];
       const timeLimitMs = activeProject.compiler.cpuTimeLimitSec * 1000;
 
       try {
         for (const tc of cases) {
-          const rec = await callJudge0Endpoint(activeFile.content, tc.input, false, activeProject);
+          if (controller.signal.aborted) break;
+          const rec = await callJudge0Endpoint(
+            activeFile.content,
+            tc.input,
+            false,
+            activeProject,
+            controller.signal
+          );
           const statusId =
             rec.errorType === 'compilation_error'
               ? 6
@@ -889,11 +1239,20 @@ export default function App() {
           }
         }
 
-        updateActiveProject((p) => ({
-          ...p,
-          lastTestResults: results,
-        }));
+        if (!controller.signal.aborted) {
+          updateActiveProject((p) => ({
+            ...p,
+            lastTestResults: results,
+          }));
+        }
+      } catch (err: unknown) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          showNotice('err', err instanceof Error ? err.message : 'Test execution failed.');
+        }
       } finally {
+        if (activeExecAbortRef.current === controller) {
+          activeExecAbortRef.current = null;
+        }
         setExecutionPhase('idle');
       }
     },
@@ -1167,13 +1526,143 @@ export default function App() {
         run: handleExportBackup,
       },
       {
+        id: 'exec-stop',
+        title: 'Stop Active Execution',
+        category: 'Execution',
+        disabledReason: executionPhase === 'idle' ? 'No execution is currently running.' : undefined,
+        run: handleStopExecution,
+      },
+      {
         id: 'settings-open',
         title: 'Open Settings Drawer',
         category: 'Settings',
         shortcut: settings.shortcuts['toggle-settings'],
         run: () => setShowGlobalSettings(true),
       },
+      {
+        id: 'layout-toggle-edit-mode',
+        title: settings.workspaceEditMode ? 'Lock Workspace Layout' : 'Enable Workspace Edit Mode',
+        category: 'Layout',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => updateGlobalSettings((s) => ({ ...s, workspaceEditMode: !s.workspaceEditMode })),
+      },
+      {
+        id: 'view-toggle-activity-bar',
+        title: settings.activityBarVisible ? 'Hide Activity Bar' : 'Show Activity Bar',
+        category: 'View',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => updateGlobalSettings((s) => ({ ...s, activityBarVisible: !s.activityBarVisible })),
+      },
+      {
+        id: 'view-toggle-status-bar',
+        title: settings.statusBarVisible ? 'Hide Status Bar' : 'Show Status Bar',
+        category: 'View',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => updateGlobalSettings((s) => ({ ...s, statusBarVisible: !s.statusBarVisible })),
+      },
+      {
+        id: 'panel-ai',
+        title: 'Open Side Panel: AI Assistant',
+        category: 'AI & Tools',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () =>
+          updateGlobalSettings((s) => ({
+            ...s,
+            sidePanelOpen: true,
+            activeActivitySection: 'ai',
+          })),
+      },
+      {
+        id: 'panel-git',
+        title: 'Open Side Panel: Git Source Control',
+        category: 'AI & Tools',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () =>
+          updateGlobalSettings((s) => ({
+            ...s,
+            sidePanelOpen: true,
+            activeActivitySection: 'git',
+          })),
+      },
+      {
+        id: 'panel-search',
+        title: 'Open Side Panel: Global Search',
+        category: 'Editor',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () =>
+          updateGlobalSettings((s) => ({
+            ...s,
+            sidePanelOpen: true,
+            activeActivitySection: 'search',
+          })),
+      },
+      {
+        id: 'panel-layouts',
+        title: 'Open Side Panel: Layout Manager',
+        category: 'Layout',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () =>
+          updateGlobalSettings((s) => ({
+            ...s,
+            sidePanelOpen: true,
+            activeActivitySection: 'layouts',
+          })),
+      },
+      {
+        id: 'panel-problems',
+        title: 'Open Side Panel: Problems & Diagnostics',
+        category: 'Execution',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () =>
+          updateGlobalSettings((s) => ({
+            ...s,
+            sidePanelOpen: true,
+            activeActivitySection: 'problems',
+          })),
+      },
+      {
+        id: 'panel-snippets',
+        title: 'Open Side Panel: Snippets',
+        category: 'Editor',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () =>
+          updateGlobalSettings((s) => ({
+            ...s,
+            sidePanelOpen: true,
+            activeActivitySection: 'snippets',
+          })),
+      },
+      {
+        id: 'proj-export-json',
+        title: 'Export Active Project JSON',
+        category: 'Project',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => activeProject && handleExportProjectJson(activeProject.id),
+      },
     ];
+
+    // Switch saved / preset layouts
+    for (const lay of allAvailableLayouts) {
+      cmds.push({
+        id: `apply-layout-${lay.id}`,
+        title: `Switch Layout: ${lay.name}`,
+        category: 'Layout',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => applySavedLayout(lay, true),
+      });
+    }
+
+    // Open project files directly
+    if (activeProject) {
+      for (const f of activeProject.files) {
+        cmds.push({
+          id: `open-file-${f.id}`,
+          title: `Open File: ${f.name}`,
+          category: 'Files',
+          run: () => jumpToFileLine(f.id, 1),
+        });
+      }
+    }
 
     // Add quick commands for adding every widget from the catalog
     for (const item of WIDGET_CATALOG) {
@@ -1200,9 +1689,12 @@ export default function App() {
   }, [
     activeProject,
     activeProjectId,
+    allAvailableLayouts,
+    executionPhase,
     projects,
     settings,
     runActiveCode,
+    handleStopExecution,
     runAllTestCases,
     formatFileById,
     updateGlobalSettings,
@@ -1210,7 +1702,10 @@ export default function App() {
     closeWidget,
     flushProjectSave,
     addWidgetToWorkspace,
+    applySavedLayout,
+    jumpToFileLine,
     handleExportBackup,
+    handleExportProjectJson,
     openProjectById,
   ]);
 
@@ -1275,6 +1770,8 @@ export default function App() {
         settings,
         isExecuting: executionPhase !== 'idle',
         executionPhase,
+        pendingAiSelection,
+        setPendingAiSelection,
         updateProject: updateActiveProject,
         updateWidgetState,
         updateGlobalSettings,
@@ -1283,6 +1780,8 @@ export default function App() {
         runStressTest,
         switchProject: openProjectById,
         openInNewEditorWidget,
+        jumpToFileLine,
+        applySavedLayout,
         createNewFile,
         renameFile,
         deleteFile,
@@ -1290,6 +1789,8 @@ export default function App() {
         formatFileById,
         insertTextIntoActiveEditor,
         registerEditorActions,
+        onCursorPositionChange: (line, col) => setCursorPosition({ line, col }),
+        onSendSelectionToAi: handleSendSelectionToAi,
         openWidgetSettings: (wId) => {
           setSettingsPanelWidgetId(wId);
           setShowWidgetSettingsPanel(true);
@@ -1451,6 +1952,10 @@ export default function App() {
           settings={settings}
           onCreateProject={(data) => void handleCreateProject(data)}
           onOpenProject={openProjectById}
+          onRenameProject={(pid, name) => void handleRenameProject(pid, name)}
+          onDuplicateProject={(pid) => void handleDuplicateProject(pid)}
+          onToggleFavoriteProject={(pid) => void handleToggleFavoriteProject(pid)}
+          onExportProjectJson={handleExportProjectJson}
           onMoveToTrash={(pid) => void handleMoveToTrash(pid)}
           onRestoreProject={(pid) => void handleRestoreProject(pid)}
           onDeletePermanently={(pid) => void handleDeletePermanently(pid)}
@@ -1463,179 +1968,155 @@ export default function App() {
           className="h-screen w-screen flex flex-col overflow-hidden"
           style={{ backgroundColor: 'var(--yuzu-bg)', color: 'var(--yuzu-text)' }}
         >
-          {/* IDE Top Header */}
-          <header
-            className="h-12 px-4 border-b flex items-center justify-between gap-4 shrink-0"
-            style={{ backgroundColor: 'var(--yuzu-header-bg)', borderColor: 'var(--yuzu-border)' }}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="dark:bg-[#FAF7EE] dark:px-1.5 dark:py-0.5 rounded-none flex items-center shrink-0">
-                <img
-                  src="/assets/aistudio/yuzucode-logo__1__20246843.png"
-                  alt="YuzuCode"
-                  className="h-6 w-auto object-contain block"
-                />
-              </div>
-              <span className="text-xs" style={{ color: 'var(--yuzu-border-strong)' }} aria-hidden="true">
-                |
-              </span>
-              <span className="font-display font-bold text-sm truncate">{activeProject.name}</span>
-              <span className="text-xs hidden sm:inline" style={{ color: 'var(--yuzu-text-muted)' }}>
-                · {activeProject.compiler.standard.toUpperCase()}
-              </span>
-            </div>
+          {/* Modular IDE Top Bar */}
+          <IdeTopBar
+            project={activeProject}
+            allProjects={projects}
+            settings={settings}
+            isExecuting={executionPhase !== 'idle'}
+            executionPhase={executionPhase}
+            saveStatus={saveStatus}
+            onGoHome={() => {
+              void flushProjectSave();
+              setActiveProjectId(null);
+            }}
+            onSwitchProject={(pid) => openProjectById(pid)}
+            onSaveProject={() => void flushProjectSave()}
+            onRunActive={() => void runActiveCode(undefined, false)}
+            onCompileOnly={() => void runActiveCode('', true)}
+            onStopExecution={handleStopExecution}
+            onApplyLayout={(lay) => applySavedLayout(lay, true)}
+            onToggleEditMode={() =>
+              updateGlobalSettings((s) => ({ ...s, workspaceEditMode: !s.workspaceEditMode }))
+            }
+            onOpenWidgetStore={() => setShowStore(true)}
+            onOpenSettings={() => setShowGlobalSettings(true)}
+            onOpenThemeStore={() => setShowThemeStore(true)}
+            onOpenCommandPalette={() => setShowCommandPalette(true)}
+            onExportProjectJson={() => handleExportProjectJson(activeProject.id)}
+            onExportBackupJson={handleExportBackup}
+            onUpdateSettings={updateGlobalSettings}
+          />
 
-            <div className="flex items-center gap-2 shrink-0">
-              {executionPhase !== 'idle' && (
-                <span className="text-xs font-medium px-2 py-1 rounded-none" style={{ backgroundColor: 'var(--yuzu-accent-soft)', color: 'var(--yuzu-accent)' }}>
-                  {executionPhase === 'compiling' ? 'Compiling...' : 'Running...'}
-                </span>
-              )}
-
-              <button
-                type="button"
-                disabled={executionPhase !== 'idle'}
-                onClick={() => void runActiveCode(undefined, false)}
-                className="px-3.5 py-1.5 rounded-none text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                style={{ backgroundColor: 'var(--yuzu-green)', color: '#FFFFFF' }}
-              >
-                <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                Run
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void flushProjectSave()}
-                className="px-2.5 py-1.5 rounded-none border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                style={{ borderColor: 'var(--yuzu-border)' }}
-              >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                Save
-              </button>
-            </div>
-          </header>
-
-          {/* Main IDE Body */}
-          <div className="flex-1 min-h-0 flex overflow-hidden">
-            {/* Left Persistent Expandable Sidebar */}
-            <aside
-              aria-label="IDE Primary Sidebar"
-              className={`h-full border-r flex flex-col justify-between py-2 shrink-0 transition-all duration-150 ${
-                sidebarExpanded ? 'w-48' : 'w-12'
-              }`}
-              style={{
-                backgroundColor: 'var(--yuzu-sidebar-bg)',
-                borderColor: 'var(--yuzu-border)',
+          {/* Main IDE Body: Activity Bar + Resizable Side Panel + Hybrid Widget Canvas */}
+          <div className="flex-1 min-h-0 flex overflow-hidden relative">
+            <ActivityBarAndSidePanel
+              ctx={ideContext}
+              previewTheme={previewTheme}
+              onStartPreviewTheme={(t) => setPreviewTheme(t)}
+              onCancelPreviewTheme={() => setPreviewTheme(null)}
+              onApplyTheme={(t) => {
+                setPreviewTheme(null);
+                updateGlobalSettings((s) => ({
+                  ...s,
+                  theme: t.id,
+                  installedThemeIds: s.installedThemeIds.includes(t.id)
+                    ? s.installedThemeIds
+                    : [...s.installedThemeIds, t.id],
+                }));
+                showNotice('ok', `Applied theme "${t.name}".`);
               }}
-            >
-              <div className="flex flex-col gap-1 px-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSidebarExpanded((e) => !e)}
-                  aria-expanded={sidebarExpanded}
-                  aria-label={sidebarExpanded ? 'Collapse Sidebar' : 'Expand Sidebar'}
-                  className="h-9 px-2 rounded-none flex items-center gap-2.5 text-xs font-medium cursor-pointer hover:bg-black/5"
-                  style={{ color: 'var(--yuzu-text-muted)' }}
-                >
-                  <ChevronRight
-                    className={`w-4 h-4 shrink-0 transition-transform ${sidebarExpanded ? 'rotate-180' : ''}`}
-                    aria-hidden="true"
-                  />
-                  {sidebarExpanded && <span className="truncate">Collapse</span>}
-                </button>
+              onAddWidget={(type) => addWidgetToWorkspace(type)}
+              onOpenWidgetStore={() => setShowStore(true)}
+              onOpenFullSettings={() => setShowGlobalSettings(true)}
+              onShowNotice={showNotice}
+            />
 
-                <button
-                  type="button"
-                  onClick={() => setShowStore(true)}
-                  aria-label="Widget Store"
-                  className="h-9 px-2 rounded-none flex items-center gap-2.5 text-xs font-medium cursor-pointer hover:bg-black/5"
-                >
-                  <LayoutGrid className="w-4 h-4 shrink-0" style={{ color: 'var(--yuzu-accent)' }} aria-hidden="true" />
-                  {sidebarExpanded && <span className="truncate">Widget Store</span>}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowThemeStore(true)}
-                  aria-label="Theme Store"
-                  className="h-9 px-2 rounded-none flex items-center gap-2.5 text-xs font-medium cursor-pointer hover:bg-black/5"
-                >
-                  <Palette className="w-4 h-4 shrink-0" style={{ color: 'var(--yuzu-accent)' }} aria-hidden="true" />
-                  {sidebarExpanded && <span className="truncate">Theme Store</span>}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowCommandPalette(true)}
-                  aria-label="Command Palette"
-                  className="h-9 px-2 rounded-none flex items-center gap-2.5 text-xs font-medium cursor-pointer hover:bg-black/5"
-                >
-                  <CommandIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  {sidebarExpanded && <span className="truncate">Command Palette</span>}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowGlobalSettings(true)}
-                  aria-label="Settings"
-                  className="h-9 px-2 rounded-none flex items-center gap-2.5 text-xs font-medium cursor-pointer hover:bg-black/5"
-                >
-                  <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  {sidebarExpanded && <span className="truncate">Settings</span>}
-                </button>
-              </div>
-
-              <div className="px-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void flushProjectSave();
-                    setActiveProjectId(null);
-                  }}
-                  aria-label="Home"
-                  className="w-full h-9 px-2 rounded-none flex items-center gap-2.5 text-xs font-medium cursor-pointer hover:bg-black/5"
-                >
-                  <Home className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  {sidebarExpanded && <span className="truncate">Home</span>}
-                </button>
-              </div>
-            </aside>
-
-            {/* Hybrid Widget Workspace */}
-            <WidgetWorkspace
-              workspace={activeProject.workspace}
-              selectedWidgetIdForSettings={settingsPanelWidgetId}
-              showSettingsPanel={showWidgetSettingsPanel}
-              onOpenStore={() => setShowStore(true)}
-              onUpdateWorkspace={(nextWs) => {
-                if (settings.autoSaveLayout) {
-                  updateActiveProject((p) => ({ ...p, workspace: nextWs }));
-                } else {
-                  setProjects((prev) =>
-                    prev.map((p) =>
-                      p.id === activeProject.id ? { ...p, workspace: nextWs, updatedAt: Date.now() } : p
-                    )
-                  );
+            <div
+              className="flex-1 min-w-0 min-h-0 flex overflow-hidden"
+              onMouseDown={() => {
+                if (settings.sidePanelOpen && !settings.sidePanelPinned && settings.sidePanelAutoHide) {
+                  updateGlobalSettings((s) => ({ ...s, sidePanelOpen: false }));
                 }
               }}
-              onAddWidgetAt={(type, col, row) => addWidgetToWorkspace(type, col, row)}
-              onOpenWidgetSettings={(wId) => {
-                setSettingsPanelWidgetId(wId);
-                setShowWidgetSettingsPanel(true);
-              }}
-              onCloseSettingsPanel={() => setShowWidgetSettingsPanel(false)}
-              onDuplicateWidget={duplicateWidget}
-              onCloseWidget={closeWidget}
-              renderWidgetBody={(widget) => <WidgetBodyRenderer widget={widget} ctx={ideContext} />}
-            />
+            >
+              <WidgetWorkspace
+                workspace={activeProject.workspace}
+                editMode={settings.workspaceEditMode}
+                selectedWidgetIdForSettings={settingsPanelWidgetId}
+                showSettingsPanel={showWidgetSettingsPanel}
+                onOpenStore={() => setShowStore(true)}
+                onUpdateWorkspace={(nextWs) => {
+                  if (settings.autoSaveLayout) {
+                    updateActiveProject((p) => ({ ...p, workspace: nextWs }));
+                  } else {
+                    setProjects((prev) =>
+                      prev.map((p) =>
+                        p.id === activeProject.id ? { ...p, workspace: nextWs, updatedAt: Date.now() } : p
+                      )
+                    );
+                  }
+                }}
+                onAddWidgetAt={(type, col, row) => addWidgetToWorkspace(type, col, row)}
+                onOpenWidgetSettings={(wId) => {
+                  setSettingsPanelWidgetId(wId);
+                  setShowWidgetSettingsPanel(true);
+                }}
+                onCloseSettingsPanel={() => setShowWidgetSettingsPanel(false)}
+                onDuplicateWidget={duplicateWidget}
+                onCloseWidget={closeWidget}
+                renderWidgetBody={(widget) => <WidgetBodyRenderer widget={widget} ctx={ideContext} />}
+              />
+            </div>
           </div>
+
+          {/* IDE Bottom Status Bar */}
+          <IdeStatusBar
+            project={activeProject}
+            settings={settings}
+            activeTheme={effectiveThemeDef}
+            cursorPosition={cursorPosition}
+            executionPhase={executionPhase}
+            saveStatus={saveStatus}
+            onCycleCppStandard={(nextStd) => {
+              updateActiveProject((p) => ({
+                ...p,
+                compiler: { ...p.compiler, standard: nextStd },
+              }));
+              showNotice('ok', `Switched C++ standard to ${nextStd.toUpperCase()}.`);
+            }}
+            onCycleTabSize={(nextSize) =>
+              updateGlobalSettings((s) => ({ ...s, editorTabSize: nextSize }))
+            }
+            onToggleLineEnding={() =>
+              updateActiveProject((p) => ({
+                ...p,
+                lineEnding: p.lineEnding === 'CRLF' ? 'LF' : 'CRLF',
+              }))
+            }
+            onOpenThemeStore={() => setShowThemeStore(true)}
+            onOpenLayoutsPanel={() =>
+              updateGlobalSettings((s) => ({
+                ...s,
+                sidePanelOpen: true,
+                activeActivitySection: 'layouts',
+              }))
+            }
+          />
 
           <WidgetStoreModal
             open={showStore}
             favoriteIds={settings.favoriteWidgetIds}
             addOrder={settings.widgetAddOrder}
+            usageCounts={settings.widgetUsageCounts}
+            customWidgets={settings.customWidgetDefs}
             onClose={() => setShowStore(false)}
             onAddWidget={(type) => addWidgetToWorkspace(type)}
+            onAddCustomWidget={handleAddCustomWidget}
+            onCreateCustomWidget={(def) => {
+              updateGlobalSettings((s) => ({
+                ...s,
+                customWidgetDefs: [def, ...s.customWidgetDefs],
+              }));
+              showNotice('ok', `Created custom widget "${def.name}".`);
+            }}
+            onDeleteCustomWidget={(id) => {
+              updateGlobalSettings((s) => ({
+                ...s,
+                customWidgetDefs: s.customWidgetDefs.filter((w) => w.id !== id),
+              }));
+              showNotice('ok', 'Custom widget deleted.');
+            }}
             onToggleFavorite={(type) =>
               updateGlobalSettings((s) => ({
                 ...s,
@@ -1683,6 +2164,7 @@ export default function App() {
           updateActiveProject((p) => ({ ...p, workspace: nextWorkspace }));
           showNotice('ok', `Applied "${preset}" workspace layout to "${activeProject.name}".`);
         }}
+        onApplySavedLayoutToProject={(layout) => applySavedLayout(layout, true)}
         onApplyExecutionDefaultsToProject={() => {
           if (!activeProject) return;
           updateActiveProject((p) => ({
