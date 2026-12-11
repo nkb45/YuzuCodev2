@@ -482,6 +482,18 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
     minRowSpan: 3,
     previewHighlights: ['All active panels & tabs', 'Focus or open settings', 'Quick close / duplicate'],
   },
+  {
+    type: 'connection-editor',
+    name: 'Widget Connection Editor',
+    category: 'Widget Management',
+    description: 'Visual node-based workflow editor to wire widgets, data transforms, logic gates, and automation templates.',
+    icon: 'Workflow',
+    defaultColSpan: 8,
+    defaultRowSpan: 6,
+    minColSpan: 4,
+    minRowSpan: 4,
+    previewHighlights: ['Visual port wiring & Bezier wires', '8 Transforms & 8 Logic nodes', 'Workflow templates & live logs'],
+  },
 ];
 
 export const VALID_WIDGET_TYPE_IDS = new Set<WidgetTypeId>([

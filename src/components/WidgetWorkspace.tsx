@@ -78,6 +78,7 @@ export function WidgetWorkspace({
 }: WidgetWorkspaceProps) {
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [maximizedPanelId, setMaximizedPanelId] = useState<string | null>(null);
+  const [mobileActivePanelId, setMobileActivePanelId] = useState<string | null>(null);
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
@@ -90,6 +91,19 @@ export function WidgetWorkspace({
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
+
+  useEffect(() => {
+    if (workspace.panels.length === 0) {
+      setMobileActivePanelId(null);
+      return;
+    }
+    if (!mobileActivePanelId || !workspace.panels.some((p) => p.id === mobileActivePanelId)) {
+      const editorPanel = workspace.panels.find((p) =>
+        p.widgetIds.some((wid) => workspace.widgets[wid]?.type === 'code-editor')
+      );
+      setMobileActivePanelId(editorPanel?.id || workspace.panels[0].id);
+    }
+  }, [workspace.panels, workspace.widgets, mobileActivePanelId]);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -639,7 +653,7 @@ export function WidgetWorkspace({
             // ignore
           }
         }}
-        className={`flex flex-col overflow-hidden relative group ${
+        className={`flex flex-col min-h-0 min-w-0 overflow-hidden relative group ${
           isMaxOverlay ? 'w-full h-full z-40' : ''
         } ${densityScale}`}
         style={{
@@ -647,9 +661,9 @@ export function WidgetWorkspace({
             ? {}
             : isNarrowViewport
             ? {
-                height: isMinimized ? 'auto' : `${Math.max(240, Math.min(440, panel.rowSpan * 72))}px`,
-                minHeight: isMinimized ? undefined : '220px',
-                flexShrink: 0,
+                flex: isMinimized ? '0 0 auto' : '1 1 0%',
+                minHeight: 0,
+                width: '100%',
               }
             : {
                 gridColumn: `${panel.col + 1} / span ${panel.colSpan}`,
@@ -664,7 +678,7 @@ export function WidgetWorkspace({
                 borderTopWidth: '0px',
                 borderLeftWidth: '0px',
                 borderRightWidth: '0px',
-                borderBottomWidth: '1px',
+                borderBottomWidth: '0px',
               }
             : useHairlineCollapse
             ? {
@@ -927,10 +941,10 @@ export function WidgetWorkspace({
         </div>
       )}
 
-      {/* Main Hybrid Grid Canvas */}
+      {/* Main Hybrid Grid Canvas (non-scrolling fixed viewport workspace) */}
       <div
         data-testid="workspace-canvas"
-        className="flex-1 min-w-0 h-full overflow-auto p-0 relative"
+        className="flex-1 min-w-0 min-h-0 h-full overflow-hidden p-0 relative"
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('application/x-yuzucode-new-widget')) {
             e.preventDefault();
@@ -989,24 +1003,62 @@ export function WidgetWorkspace({
           <div
             ref={gridRef}
             data-testid="widget-grid"
-            className="flex flex-col relative w-full min-h-full"
-            style={{
-              gap: workspace.gridGap > 0 ? `${workspace.gridGap}px` : 'var(--yuzu-panel-gap, 0px)',
-            }}
+            className="flex flex-col relative w-full h-full min-h-0 overflow-hidden"
           >
-            {[...workspace.panels]
-              .sort((a, b) => a.row - b.row || a.col - b.col)
-              .map((panel) => renderPanelContent(panel, false))}
+            {workspace.panels.length > 1 && (
+              <div
+                role="tablist"
+                aria-label="Workspace panels"
+                className="flex items-center overflow-x-auto border-b shrink-0"
+                style={{
+                  backgroundColor: 'var(--yuzu-header-bg)',
+                  borderColor: 'var(--yuzu-border)',
+                }}
+              >
+                {[...workspace.panels]
+                  .sort((a, b) => a.row - b.row || a.col - b.col)
+                  .map((panel) => {
+                    const w =
+                      workspace.widgets[panel.activeWidgetId] ||
+                      workspace.widgets[panel.widgetIds[0]];
+                    if (!w) return null;
+                    const isSelected = (mobileActivePanelId || workspace.panels[0].id) === panel.id;
+                    return (
+                      <button
+                        key={panel.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => setMobileActivePanelId(panel.id)}
+                        className="px-3 py-1.5 text-[11px] font-medium flex items-center gap-1.5 border-r shrink-0 cursor-pointer"
+                        style={{
+                          borderColor: 'var(--yuzu-border)',
+                          backgroundColor: isSelected ? 'var(--yuzu-surface)' : 'transparent',
+                          color: isSelected ? 'var(--yuzu-accent)' : 'var(--yuzu-text-muted)',
+                          borderBottom: isSelected ? '2px solid var(--yuzu-accent)' : '2px solid transparent',
+                        }}
+                      >
+                        <IconResolver name={w.appearance.icon} className="w-3 h-3 shrink-0" />
+                        <span className="truncate max-w-[120px]">{w.appearance.title}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+            {(() => {
+              const activeMobilePanel =
+                workspace.panels.find((p) => p.id === mobileActivePanelId) || workspace.panels[0];
+              return activeMobilePanel ? renderPanelContent(activeMobilePanel, false) : null;
+            })()}
           </div>
         ) : (
           <div
             ref={gridRef}
             data-testid="widget-grid"
-            className="grid grid-cols-12 relative w-full min-h-full"
+            className="grid grid-cols-12 relative w-full h-full min-h-0 overflow-hidden"
             style={{
               gap: workspace.gridGap > 0 ? `${workspace.gridGap}px` : 'var(--yuzu-panel-gap, 0px)',
-              gridTemplateRows: `repeat(${maxRow}, minmax(${workspace.rowHeight}px, 1fr))`,
-              minHeight: '100%',
+              gridTemplateRows: `repeat(${maxRow}, minmax(0, 1fr))`,
             }}
           >
             {workspace.panels.map((panel) => renderPanelContent(panel, false))}

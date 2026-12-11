@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { EditorRegisteredActions } from './components/CodeEditorPane';
 import { CommandPalette, PaletteCommand } from './components/CommandPalette';
+import { ConnectionEditorView } from './components/ConnectionEditorView';
 import { HomeView } from './components/HomeView';
 import { ActivityBarAndSidePanel, IdeStatusBar, IdeTopBar } from './components/IdeShellChrome';
 import { SettingsPanel } from './components/SettingsPanel';
 import { ThemeStoreView } from './components/ThemeStoreView';
+import { ConfirmDialog } from './components/ui';
 import {
   IdeActionsContext,
   PendingAiSelectionInfo,
@@ -22,11 +24,16 @@ import {
 import { applyThemeToDocument, resolveEffectiveTheme } from './data/themes';
 import {
   BackupPayload,
+  ConnectionErrorRecord,
+  ConnectionEventType,
+  ConnectionExecutionLogEntry,
+  ConnectionTemplate,
   CustomWidgetDefinition,
   DefaultLayoutPreset,
   ExecutionRecord,
   GlobalSettings,
   GridPanel,
+  ProjectConnectionGraph,
   ProjectData,
   ProjectFile,
   ProjectTemplateKind,
@@ -34,10 +41,22 @@ import {
   SavedLayoutDefinition,
   TestCaseResult,
   ThemeDefinition,
+  TodoItem,
   WidgetInstance,
   WidgetTypeId,
   WorkspaceLayout,
 } from './types';
+import {
+  applyConnectionTemplate,
+  countConnectionsForWidget,
+  createDefaultConnectionGraph,
+  EngineDispatchAction,
+  executeConnectionPropagation,
+  findMissingWidgetTypesForTemplate,
+  removeWidgetAndCleanupConnections,
+  syncWidgetTitlesInGraph,
+  validateEntireGraph,
+} from './utils/connectionEngine';
 import {
   addPanelTiled,
   evaluateTestCaseVerdict,
@@ -48,6 +67,7 @@ import {
   RandomInputKind,
   reclaimSpaceOnClose,
   resolveGridCollisions,
+  summarizeOverallVerdict,
 } from './utils/cppUtils';
 import {
   clearAllIndexedDbData,
@@ -71,6 +91,7 @@ export default function App() {
 
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [showStore, setShowStore] = useState(false);
+  const [showConnectionEditor, setShowConnectionEditor] = useState(false);
   const [showThemeStore, setShowThemeStore] = useState(false);
   const [showGlobalSettings, setShowGlobalSettings] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -87,11 +108,32 @@ export default function App() {
   const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
   const [importError, setImportError] = useState('');
 
+  // Connection System runtime state
+  const [connectionNodeInputs, setConnectionNodeInputs] = useState<Record<string, Record<string, unknown>>>({});
+  const [connectionNodeOutputs, setConnectionNodeOutputs] = useState<Record<string, Record<string, unknown>>>({});
+  const [connectionLogs, setConnectionLogs] = useState<ConnectionExecutionLogEntry[]>([]);
+  const [connectionErrors, setConnectionErrors] = useState<ConnectionErrorRecord[]>([]);
+  const [pendingDeleteWidgetConfirm, setPendingDeleteWidgetConfirm] = useState<{
+    widgetId: string;
+    title: string;
+    count: number;
+  } | null>(null);
+
   const editorActionsRef = useRef<Record<string, EditorRegisteredActions>>({});
   const autosaveTimerRef = useRef<number | null>(null);
   const dirtyProjectRef = useRef<ProjectData | null>(null);
   const activeExecAbortRef = useRef<AbortController | null>(null);
   const pendingScrollRef = useRef<{ fileId: string; line: number } | null>(null);
+  const activeProjectRef = useRef<ProjectData | null>(null);
+  const connectionInputsRef = useRef<Record<string, Record<string, unknown>>>({});
+  const connectionOutputsRef = useRef<Record<string, Record<string, unknown>>>({});
+  const executionPhaseRef = useRef<'idle' | 'compiling' | 'running'>('idle');
+  const lastAutomatedRunAtRef = useRef<number>(0);
+  const runActiveCodeRef = useRef<((customStdin?: string, compileOnly?: boolean) => Promise<ExecutionRecord | null>) | null>(null);
+  const runAllTestCasesRef = useRef<((singleIndex?: number) => Promise<void>) | null>(null);
+  const emitWidgetTypeSignalsRef = useRef<
+    ((widgetTypes: WidgetTypeId[], portId: string, payload: unknown, eventType?: ConnectionEventType) => void) | null
+  >(null);
 
   const showNotice = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -146,6 +188,33 @@ export default function App() {
     () => projects.find((p) => p.id === activeProjectId && p.trashedAt === null) || null,
     [projects, activeProjectId]
   );
+  activeProjectRef.current = activeProject;
+  executionPhaseRef.current = executionPhase;
+
+  // Lock page-level scrolling while inside an open project workspace
+  const isInProjectWorkspace = Boolean(activeProject && !showThemeStore);
+  useEffect(() => {
+    if (!isInProjectWorkspace) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    const prevHtmlOverscroll = html.style.overscrollBehavior;
+    const prevBodyOverscroll = body.style.overscrollBehavior;
+
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    html.style.overscrollBehavior = 'none';
+    body.style.overscrollBehavior = 'none';
+    window.scrollTo(0, 0);
+
+    return () => {
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      html.style.overscrollBehavior = prevHtmlOverscroll;
+      body.style.overscrollBehavior = prevBodyOverscroll;
+    };
+  }, [isInProjectWorkspace]);
 
   // Persist global settings immediately when changed
   const updateGlobalSettings = useCallback(
@@ -225,6 +294,14 @@ export default function App() {
       setShowWidgetSettingsPanel(false);
       setSettingsPanelWidgetId(null);
       setPendingAiSelection(null);
+      setShowConnectionEditor(false);
+      setPendingDeleteWidgetConfirm(null);
+      connectionInputsRef.current = {};
+      connectionOutputsRef.current = {};
+      setConnectionNodeInputs({});
+      setConnectionNodeOutputs({});
+      setConnectionLogs([]);
+      setConnectionErrors([]);
       updateGlobalSettings((s) => ({
         ...s,
         lastActiveProjectId: pid,
@@ -279,6 +356,18 @@ export default function App() {
         setSaveStatus('saved');
         if (!explicitProject) {
           showNotice('ok', 'Project saved to IndexedDB.');
+          const activeFile = target.files.find((f) => f.id === target.activeFileId) || target.files[0];
+          emitWidgetTypeSignalsRef.current?.(
+            ['code-editor'],
+            'on-file-saved',
+            {
+              type: 'file.saved',
+              fileId: activeFile?.id || null,
+              fileName: activeFile?.name || null,
+              timestamp: Date.now(),
+            },
+            'file.saved'
+          );
         }
       } catch (err: unknown) {
         setSaveStatus('error');
@@ -295,6 +384,9 @@ export default function App() {
         prev.map((p) => {
           if (p.id !== activeProjectId) return p;
           const next = { ...updater(p), updatedAt: Date.now() };
+          if (activeProjectRef.current?.id === next.id) {
+            activeProjectRef.current = next;
+          }
           scheduleProjectSave(next);
           return next;
         })
@@ -322,6 +414,334 @@ export default function App() {
     },
     [updateActiveProject]
   );
+
+  // Connection System dispatch executor & propagation engine helpers
+  const executeConnectionDispatches = useCallback(
+    (dispatches: EngineDispatchAction[]) => {
+      if (dispatches.length === 0) return;
+      for (const action of dispatches) {
+        switch (action.kind) {
+          case 'update-stdin':
+            updateActiveProject((p) => ({ ...p, stdin: action.stdin }));
+            break;
+
+          case 'compile-code': {
+            const now = Date.now();
+            if (executionPhaseRef.current === 'idle' && now - lastAutomatedRunAtRef.current > 600) {
+              lastAutomatedRunAtRef.current = now;
+              window.setTimeout(() => {
+                void runActiveCodeRef.current?.('', true);
+              }, 0);
+            }
+            break;
+          }
+
+          case 'run-code': {
+            const now = Date.now();
+            if (executionPhaseRef.current === 'idle' && now - lastAutomatedRunAtRef.current > 600) {
+              lastAutomatedRunAtRef.current = now;
+              window.setTimeout(() => {
+                void runActiveCodeRef.current?.(action.stdin, Boolean(action.compileOnly));
+              }, 0);
+            }
+            break;
+          }
+
+          case 'run-tests': {
+            const now = Date.now();
+            if (executionPhaseRef.current === 'idle' && now - lastAutomatedRunAtRef.current > 600) {
+              lastAutomatedRunAtRef.current = now;
+              window.setTimeout(() => {
+                void runAllTestCasesRef.current?.();
+              }, 0);
+            }
+            break;
+          }
+
+          case 'open-file':
+            updateActiveProject((p) => {
+              if (!p.files.some((f) => f.id === action.fileId)) return p;
+              const nextWidgets = { ...p.workspace.widgets };
+              const firstEditor = Object.values(nextWidgets).find((w) => w.type === 'code-editor');
+              if (firstEditor) {
+                const tabs = Array.isArray(firstEditor.state.openTabIds)
+                  ? (firstEditor.state.openTabIds as string[])
+                  : [];
+                nextWidgets[firstEditor.id] = {
+                  ...firstEditor,
+                  state: {
+                    ...firstEditor.state,
+                    openTabIds: tabs.includes(action.fileId) ? tabs : [...tabs, action.fileId],
+                    activeTabId: action.fileId,
+                  },
+                };
+              }
+              return {
+                ...p,
+                activeFileId: action.fileId,
+                workspace: { ...p.workspace, widgets: nextWidgets },
+              };
+            });
+            break;
+
+          case 'update-editor-code':
+            updateActiveProject((p) => {
+              const fid = p.activeFileId || p.files[0]?.id;
+              if (!fid) return p;
+              return {
+                ...p,
+                files: p.files.map((f) =>
+                  f.id === fid ? { ...f, content: action.code, updatedAt: Date.now() } : f
+                ),
+              };
+            });
+            break;
+
+          case 'format-active-file':
+            updateActiveProject((p) => {
+              const fid = p.activeFileId || p.files[0]?.id;
+              if (!fid) return p;
+              return {
+                ...p,
+                files: p.files.map((f) =>
+                  f.id === fid
+                    ? { ...f, content: formatCppCode(f.content, settings.editorTabSize), updatedAt: Date.now() }
+                    : f
+                ),
+              };
+            });
+            break;
+
+          case 'send-ai-prompt': {
+            const proj = activeProjectRef.current;
+            const activeFile = proj?.files.find((f) => f.id === proj.activeFileId) || proj?.files[0];
+            setPendingAiSelection({
+              fileId: activeFile?.id || '',
+              fileName: activeFile?.name || 'workflow-context',
+              selection: action.prompt,
+              lineFrom: 1,
+              lineTo: 1,
+            });
+            const hasAiWidget =
+              proj && Object.values(proj.workspace.widgets).some((w) => w.type === 'ai-assistant');
+            if (!hasAiWidget) {
+              updateGlobalSettings((s) => ({
+                ...s,
+                sidePanelOpen: true,
+                activeActivitySection: 'ai',
+              }));
+            }
+            showNotice('ok', 'Sent workflow diagnostics to AI Assistant context.');
+            break;
+          }
+
+          case 'update-widget-state':
+            updateWidgetState(action.widgetId, action.statePatch);
+            break;
+
+          case 'append-notepad':
+            updateActiveProject((p) => {
+              const target = p.workspace.widgets[action.widgetId];
+              if (!target) return p;
+              const prevText = typeof target.state.text === 'string' ? target.state.text : '';
+              const nextText = prevText ? `${prevText}\n${action.text}` : action.text;
+              return {
+                ...p,
+                workspace: {
+                  ...p.workspace,
+                  widgets: {
+                    ...p.workspace.widgets,
+                    [action.widgetId]: {
+                      ...target,
+                      state: { ...target.state, text: nextText },
+                    },
+                  },
+                },
+              };
+            });
+            break;
+
+          case 'append-terminal-log':
+            updateActiveProject((p) => {
+              const target = p.workspace.widgets[action.widgetId];
+              if (!target) return p;
+              const prevLines = Array.isArray(target.state.lines) ? target.state.lines : [];
+              const nextLines = [
+                ...prevLines,
+                { id: createId('term'), kind: 'out', text: `[workflow] ${action.text}` },
+              ].slice(-200);
+              return {
+                ...p,
+                workspace: {
+                  ...p.workspace,
+                  widgets: {
+                    ...p.workspace.widgets,
+                    [action.widgetId]: {
+                      ...target,
+                      state: { ...target.state, lines: nextLines },
+                    },
+                  },
+                },
+              };
+            });
+            break;
+
+          case 'run-terminal-command': {
+            const cmd = action.command.trim().toLowerCase();
+            if (cmd === 'yuzu build' || cmd === 'build') {
+              void runActiveCodeRef.current?.('', true);
+            } else if (cmd === 'yuzu test' || cmd === 'test') {
+              void runAllTestCasesRef.current?.();
+            } else if (cmd.startsWith('yuzu run') || cmd === 'run') {
+              void runActiveCodeRef.current?.(undefined, false);
+            } else {
+              updateActiveProject((p) => {
+                const target = p.workspace.widgets[action.widgetId];
+                if (!target) return p;
+                const prevLines = Array.isArray(target.state.lines) ? target.state.lines : [];
+                const nextLines = [
+                  ...prevLines,
+                  { id: createId('term'), kind: 'cmd', text: `$ ${action.command}` },
+                ].slice(-200);
+                return {
+                  ...p,
+                  workspace: {
+                    ...p.workspace,
+                    widgets: {
+                      ...p.workspace.widgets,
+                      [action.widgetId]: { ...target, state: { ...target.state, lines: nextLines } },
+                    },
+                  },
+                };
+              });
+            }
+            break;
+          }
+
+          case 'update-shared-markdown':
+            updateActiveProject((p) => ({ ...p, sharedMarkdown: action.text }));
+            break;
+
+          case 'add-todo':
+            if (action.text.trim()) {
+              const item: TodoItem = { id: createId('todo'), text: action.text.trim(), done: false };
+              updateActiveProject((p) => ({ ...p, todos: [...p.todos, item] }));
+            }
+            break;
+
+          case 'show-notification':
+            showNotice(action.tone === 'err' ? 'err' : 'ok', action.message);
+            break;
+
+          case 'record-error-view': {
+            const errRec: ConnectionErrorRecord = {
+              id: createId('cerr'),
+              timestamp: Date.now(),
+              nodeId: action.nodeId,
+              code: 'WORKFLOW_ERROR_VIEW',
+              message: `${action.title}: ${action.message}`,
+            };
+            setConnectionErrors((prev) => [...prev, errRec].slice(-100));
+            showNotice('err', `${action.title}: ${action.message}`);
+            break;
+          }
+        }
+      }
+    },
+    [settings.editorTabSize, showNotice, updateActiveProject, updateGlobalSettings, updateWidgetState]
+  );
+
+  const propagateConnectionNodeOutput = useCallback(
+    (
+      sourceNodeId: string,
+      sourcePortId: string,
+      payload: unknown,
+      eventType?: ConnectionEventType,
+      forceEvaluate = false
+    ) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const graph = proj.connectionGraph || createDefaultConnectionGraph();
+      const hasNode = graph.nodes.some((n) => n.nodeId === sourceNodeId);
+      if (!hasNode) return;
+
+      const hasOutgoing = graph.connections.some(
+        (c) =>
+          c.sourceNodeId === sourceNodeId &&
+          c.sourcePortId === sourcePortId &&
+          c.enabled &&
+          !c.paused
+      );
+
+      if (!hasOutgoing && !forceEvaluate) {
+        connectionOutputsRef.current = {
+          ...connectionOutputsRef.current,
+          [sourceNodeId]: {
+            ...(connectionOutputsRef.current[sourceNodeId] || {}),
+            [sourcePortId]: payload,
+          },
+        };
+        return;
+      }
+
+      const res = executeConnectionPropagation(graph, {
+        sourceNodeId,
+        sourcePortId,
+        payload,
+        eventType,
+        initialNodeInputs: connectionInputsRef.current,
+        initialNodeOutputs: connectionOutputsRef.current,
+      });
+
+      connectionInputsRef.current = res.nodeInputs;
+      connectionOutputsRef.current = res.nodeOutputs;
+      setConnectionNodeInputs(res.nodeInputs);
+      setConnectionNodeOutputs(res.nodeOutputs);
+      if (res.logs.length > 0) {
+        setConnectionLogs((prev) => [...prev, ...res.logs].slice(-150));
+      }
+      if (res.errors.length > 0) {
+        setConnectionErrors((prev) => [...prev, ...res.errors].slice(-100));
+      }
+      if (res.graph !== graph) {
+        updateActiveProject((p) => ({ ...p, connectionGraph: res.graph }));
+      }
+      if (res.dispatches.length > 0) {
+        executeConnectionDispatches(res.dispatches);
+      }
+    },
+    [executeConnectionDispatches, updateActiveProject]
+  );
+
+  const emitWidgetSignal = useCallback(
+    (widgetId: string, portId: string, payload: unknown, eventType?: ConnectionEventType) => {
+      const proj = activeProjectRef.current;
+      if (!proj?.connectionGraph) return;
+      const matchingNodes = proj.connectionGraph.nodes.filter((n) => n.widgetId === widgetId);
+      for (const node of matchingNodes) {
+        propagateConnectionNodeOutput(node.nodeId, portId, payload, eventType, false);
+      }
+    },
+    [propagateConnectionNodeOutput]
+  );
+
+  const emitWidgetTypeSignals = useCallback(
+    (widgetTypes: WidgetTypeId[], portId: string, payload: unknown, eventType?: ConnectionEventType) => {
+      const proj = activeProjectRef.current;
+      if (!proj?.connectionGraph) return;
+      const typeSet = new Set(widgetTypes);
+      const matchingNodes = proj.connectionGraph.nodes.filter((n) => {
+        if (n.kind !== 'widget') return false;
+        const wType = n.widgetType || (n.widgetId ? proj.workspace.widgets[n.widgetId]?.type : undefined);
+        return Boolean(wType && typeSet.has(wType));
+      });
+      for (const node of matchingNodes) {
+        propagateConnectionNodeOutput(node.nodeId, portId, payload, eventType, false);
+      }
+    },
+    [propagateConnectionNodeOutput]
+  );
+  emitWidgetTypeSignalsRef.current = emitWidgetTypeSignals;
 
   const applySavedLayout = useCallback(
     (layout: SavedLayoutDefinition, preserveStates = true) => {
@@ -748,7 +1168,7 @@ export default function App() {
     [activeProject, updateActiveProject]
   );
 
-  const closeWidget = useCallback(
+  const executeCloseWidget = useCallback(
     (widgetId: string) => {
       updateActiveProject((p) => {
         const nextWidgets = { ...p.workspace.widgets };
@@ -774,9 +1194,14 @@ export default function App() {
         const finalPanels = removedPanel
           ? reclaimSpaceOnClose(nextPanels, removedPanel)
           : nextPanels;
+        const cleanedGraph = removeWidgetAndCleanupConnections(
+          p.connectionGraph || createDefaultConnectionGraph(),
+          widgetId
+        ).graph;
         return {
           ...p,
           workspace: { ...p.workspace, widgets: nextWidgets, panels: finalPanels },
+          connectionGraph: cleanedGraph,
         };
       });
       if (settingsPanelWidgetId === widgetId) {
@@ -785,6 +1210,78 @@ export default function App() {
       }
     },
     [updateActiveProject, settingsPanelWidgetId]
+  );
+
+  const requestCloseWidget = useCallback(
+    (widgetId: string) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const count = countConnectionsForWidget(proj.connectionGraph, widgetId);
+      if (count > 0) {
+        const w = proj.workspace.widgets[widgetId];
+        setPendingDeleteWidgetConfirm({
+          widgetId,
+          title: w?.appearance.title || widgetId,
+          count,
+        });
+        return;
+      }
+      executeCloseWidget(widgetId);
+    },
+    [executeCloseWidget]
+  );
+
+  const handleApplyConnectionTemplate = useCallback(
+    (template: ConnectionTemplate, autoAddMissing: boolean, replaceExisting: boolean) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+
+      let workingWidgets = { ...proj.workspace.widgets };
+      let workingPanels = [...proj.workspace.panels];
+      let addedWidgetCount = 0;
+
+      if (autoAddMissing) {
+        const missingTypes = findMissingWidgetTypesForTemplate(template, workingWidgets);
+        for (const wType of missingTypes) {
+          const cat = getCatalogItem(wType);
+          const instance = createWidgetInstance(wType);
+          workingWidgets = { ...workingWidgets, [instance.id]: instance };
+          workingPanels = addPanelTiled(workingPanels, {
+            panelId: createId('panel'),
+            widgetId: instance.id,
+            widgetType: wType,
+            defaultColSpan: cat.defaultColSpan,
+            defaultRowSpan: cat.defaultRowSpan,
+            totalCols: 12,
+          });
+          addedWidgetCount++;
+        }
+      }
+
+      const applied = applyConnectionTemplate({
+        graph: proj.connectionGraph || createDefaultConnectionGraph(),
+        template,
+        workspaceWidgets: workingWidgets,
+        replaceExisting,
+      });
+
+      updateActiveProject((p) => ({
+        ...p,
+        workspace: {
+          ...p.workspace,
+          widgets: workingWidgets,
+          panels: workingPanels,
+        },
+        connectionGraph: syncWidgetTitlesInGraph(applied.graph, workingWidgets),
+      }));
+
+      const extraMsg = addedWidgetCount > 0 ? `, auto-added ${addedWidgetCount} widget(s)` : '';
+      showNotice(
+        'ok',
+        `Applied template "${template.name}" (${applied.addedNodes} nodes, ${applied.addedConnections} connections${extraMsg}).`
+      );
+    },
+    [createWidgetInstance, showNotice, updateActiveProject]
   );
 
   // File Operations
@@ -916,8 +1413,14 @@ export default function App() {
           workspace: { ...p.workspace, widgets: nextWidgets },
         };
       });
+      const fileObj = activeProjectRef.current?.files.find((f) => f.id === fileId);
+      if (fileObj) {
+        emitWidgetTypeSignals(['file-explorer'], 'selected-file', fileObj, 'file.changed');
+        emitWidgetTypeSignals(['file-explorer'], 'on-file-changed', fileObj, 'file.changed');
+        emitWidgetTypeSignals(['code-editor'], 'code', fileObj.content, 'file.changed');
+      }
     },
-    [updateActiveProject]
+    [emitWidgetTypeSignals, updateActiveProject]
   );
 
   const openInNewEditorWidget = useCallback(
@@ -1125,6 +1628,18 @@ export default function App() {
       activeExecAbortRef.current = controller;
 
       setExecutionPhase('compiling');
+      emitWidgetTypeSignals(
+        ['compiler-settings', 'terminal'],
+        'on-execution-started',
+        {
+          type: 'execution.started',
+          fileName: activeFile.name,
+          compileOnly,
+          timestamp: Date.now(),
+        },
+        'execution.started'
+      );
+
       const timer = window.setTimeout(() => {
         if (!compileOnly && !controller.signal.aborted) setExecutionPhase('running');
       }, 450);
@@ -1146,6 +1661,35 @@ export default function App() {
         if (record.errorType !== 'none') {
           showNotice('err', record.statusDescription);
         }
+
+        const isOk = record.errorType === 'none';
+        const evtType: ConnectionEventType = isOk ? 'execution.completed' : 'execution.failed';
+        emitWidgetTypeSignals(
+          ['compiler-settings', 'terminal', 'execution-history'],
+          'execution-result',
+          record,
+          evtType
+        );
+        emitWidgetTypeSignals(
+          ['compiler-settings', 'terminal', 'stdout-output'],
+          'stdout',
+          record.stdout,
+          evtType
+        );
+        emitWidgetTypeSignals(['runtime-memory'], 'time-ms', record.executionTimeMs, evtType);
+        emitWidgetTypeSignals(['runtime-memory'], 'memory-kb', record.memoryUsageKb, evtType);
+
+        if (isOk) {
+          emitWidgetTypeSignals(['compiler-settings', 'terminal'], 'on-execution-completed', record, evtType);
+          emitWidgetTypeSignals(['debug-information'], 'has-error', false, evtType);
+        } else {
+          const diag = record.compileOutput || record.stderr || record.statusDescription;
+          emitWidgetTypeSignals(['compiler-settings'], 'stderr', diag, evtType);
+          emitWidgetTypeSignals(['compiler-settings', 'debug-information'], 'on-execution-failed', record, evtType);
+          emitWidgetTypeSignals(['debug-information'], 'error-text', diag, evtType);
+          emitWidgetTypeSignals(['debug-information'], 'has-error', true, evtType);
+        }
+
         return record;
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -1162,8 +1706,9 @@ export default function App() {
         setExecutionPhase('idle');
       }
     },
-    [activeProject, callJudge0Endpoint, showNotice, updateActiveProject]
+    [activeProject, callJudge0Endpoint, emitWidgetTypeSignals, showNotice, updateActiveProject]
   );
+  runActiveCodeRef.current = runActiveCode;
 
   const runAllTestCases = useCallback(
     async (singleIndex?: number) => {
@@ -1244,6 +1789,27 @@ export default function App() {
             ...p,
             lastTestResults: results,
           }));
+
+          const overall = summarizeOverallVerdict(results);
+          const failedCount = results.filter((r) => r.verdict !== 'AC').length;
+          const summaryObj = {
+            overallVerdict: overall,
+            passed: results.length - failedCount,
+            total: results.length,
+            maxTimeMs: results.reduce((m, r) => Math.max(m, r.executionTimeMs), 0),
+          };
+          const evtType: ConnectionEventType = failedCount > 0 ? 'test.failed' : 'test.completed';
+          emitWidgetTypeSignals(['test-case-manager', 'test-results'], 'test-results', results, evtType);
+          emitWidgetTypeSignals(['test-case-manager'], 'verdict-summary', summaryObj, evtType);
+          emitWidgetTypeSignals(['test-results', 'verdict'], 'overall-verdict', overall, evtType);
+          emitWidgetTypeSignals(['test-results'], 'failed-count', failedCount, evtType);
+          emitWidgetTypeSignals(['verdict'], 'is-ac', failedCount === 0 && results.length > 0, evtType);
+          emitWidgetTypeSignals(
+            ['test-case-manager'],
+            failedCount > 0 ? 'on-test-failed' : 'on-test-completed',
+            summaryObj,
+            evtType
+          );
         }
       } catch (err: unknown) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -1256,8 +1822,9 @@ export default function App() {
         setExecutionPhase('idle');
       }
     },
-    [activeProject, callJudge0Endpoint, showNotice, updateActiveProject]
+    [activeProject, callJudge0Endpoint, emitWidgetTypeSignals, showNotice, updateActiveProject]
   );
+  runAllTestCasesRef.current = runAllTestCases;
 
   const runStressTest = useCallback(
     async (params: {
@@ -1418,6 +1985,31 @@ export default function App() {
         run: () => setShowStore(true),
       },
       {
+        id: 'connection-editor-open',
+        title: 'Open Widget Connection Editor',
+        category: 'Connections',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => setShowConnectionEditor(true),
+      },
+      {
+        id: 'connection-graph-validate',
+        title: 'Validate Connection Graph',
+        category: 'Connections',
+        disabledReason: !activeProject ? 'Open a project first.' : undefined,
+        run: () => {
+          if (!activeProject) return;
+          const res = validateEntireGraph(
+            activeProject.connectionGraph || createDefaultConnectionGraph(),
+            activeProject.workspace.widgets
+          );
+          if (res.issues.length === 0) {
+            showNotice('ok', 'Connection graph is valid with zero issues.');
+          } else {
+            showNotice('err', `Connection validation: ${res.issues[0].message} (${res.issues.length} issue(s))`);
+          }
+        },
+      },
+      {
         id: 'layout-pack-tightly',
         title: 'Pack Panels Tightly (Remove Gaps)',
         category: 'Layout',
@@ -1454,10 +2046,17 @@ export default function App() {
             : undefined,
         requiresConfirmation: 'Remove all placed widgets from this workspace? Your source files will be preserved.',
         run: () =>
-          updateActiveProject((p) => ({
-            ...p,
-            workspace: { ...p.workspace, panels: [], widgets: {} },
-          })),
+          updateActiveProject((p) => {
+            let nextGraph = p.connectionGraph || createDefaultConnectionGraph();
+            for (const wid of Object.keys(p.workspace.widgets)) {
+              nextGraph = removeWidgetAndCleanupConnections(nextGraph, wid).graph;
+            }
+            return {
+              ...p,
+              workspace: { ...p.workspace, panels: [], widgets: {} },
+              connectionGraph: nextGraph,
+            };
+          }),
       },
       {
         id: 'term-close-all',
@@ -1473,7 +2072,7 @@ export default function App() {
           const termIds = Object.values(activeProject.workspace.widgets)
             .filter((w) => w.type === 'terminal')
             .map((w) => w.id);
-          for (const id of termIds) closeWidget(id);
+          for (const id of termIds) executeCloseWidget(id);
         },
       },
       {
@@ -1597,18 +2196,6 @@ export default function App() {
           })),
       },
       {
-        id: 'panel-layouts',
-        title: 'Open Side Panel: Layout Manager',
-        category: 'Layout',
-        disabledReason: !activeProject ? 'Open a project first.' : undefined,
-        run: () =>
-          updateGlobalSettings((s) => ({
-            ...s,
-            sidePanelOpen: true,
-            activeActivitySection: 'layouts',
-          })),
-      },
-      {
         id: 'panel-problems',
         title: 'Open Side Panel: Problems & Diagnostics',
         category: 'Execution',
@@ -1618,18 +2205,6 @@ export default function App() {
             ...s,
             sidePanelOpen: true,
             activeActivitySection: 'problems',
-          })),
-      },
-      {
-        id: 'panel-snippets',
-        title: 'Open Side Panel: Snippets',
-        category: 'Editor',
-        disabledReason: !activeProject ? 'Open a project first.' : undefined,
-        run: () =>
-          updateGlobalSettings((s) => ({
-            ...s,
-            sidePanelOpen: true,
-            activeActivitySection: 'snippets',
           })),
       },
       {
@@ -1699,7 +2274,7 @@ export default function App() {
     formatFileById,
     updateGlobalSettings,
     updateActiveProject,
-    closeWidget,
+    executeCloseWidget,
     flushProjectSave,
     addWidgetToWorkspace,
     applySavedLayout,
@@ -1707,6 +2282,7 @@ export default function App() {
     handleExportBackup,
     handleExportProjectJson,
     openProjectById,
+    showNotice,
   ]);
 
   // Dynamic global keyboard shortcuts
@@ -1796,10 +2372,29 @@ export default function App() {
           setShowWidgetSettingsPanel(true);
         },
         duplicateWidget,
-        closeWidget,
+        closeWidget: requestCloseWidget,
         activeThemeDef: effectiveThemeDef,
         openThemeStore: () => setShowThemeStore(true),
         openGlobalSettings: () => setShowGlobalSettings(true),
+        connectionNodeInputs,
+        connectionNodeOutputs,
+        connectionLogs,
+        connectionErrors,
+        emitWidgetSignal,
+        openConnectionEditor: () => setShowConnectionEditor(true),
+        onUpdateConnectionGraph: (nextGraph: ProjectConnectionGraph) =>
+          updateActiveProject((p) => ({ ...p, connectionGraph: nextGraph })),
+        onTestConnectionNodeOutput: (nodeId, portId, samplePayload) => {
+          propagateConnectionNodeOutput(nodeId, portId, samplePayload, undefined, true);
+          showNotice('ok', 'Triggered connection test signal downstream.');
+        },
+        onApplyConnectionTemplate: handleApplyConnectionTemplate,
+        onClearConnectionLogsAndErrors: () => {
+          setConnectionLogs([]);
+          setConnectionErrors([]);
+        },
+        onSaveProjectNow: () => void flushProjectSave(),
+        onNotice: showNotice,
       }
     : null;
 
@@ -1965,7 +2560,7 @@ export default function App() {
         />
       ) : (
         <div
-          className="h-screen w-screen flex flex-col overflow-hidden"
+          className="h-dvh w-screen flex flex-col overflow-hidden overscroll-none"
           style={{ backgroundColor: 'var(--yuzu-bg)', color: 'var(--yuzu-text)' }}
         >
           {/* Modular IDE Top Bar */}
@@ -1990,6 +2585,7 @@ export default function App() {
               updateGlobalSettings((s) => ({ ...s, workspaceEditMode: !s.workspaceEditMode }))
             }
             onOpenWidgetStore={() => setShowStore(true)}
+            onOpenConnectionEditor={() => setShowConnectionEditor(true)}
             onOpenSettings={() => setShowGlobalSettings(true)}
             onOpenThemeStore={() => setShowThemeStore(true)}
             onOpenCommandPalette={() => setShowCommandPalette(true)}
@@ -2002,24 +2598,9 @@ export default function App() {
           <div className="flex-1 min-h-0 flex overflow-hidden relative">
             <ActivityBarAndSidePanel
               ctx={ideContext}
-              previewTheme={previewTheme}
-              onStartPreviewTheme={(t) => setPreviewTheme(t)}
-              onCancelPreviewTheme={() => setPreviewTheme(null)}
-              onApplyTheme={(t) => {
-                setPreviewTheme(null);
-                updateGlobalSettings((s) => ({
-                  ...s,
-                  theme: t.id,
-                  installedThemeIds: s.installedThemeIds.includes(t.id)
-                    ? s.installedThemeIds
-                    : [...s.installedThemeIds, t.id],
-                }));
-                showNotice('ok', `Applied theme "${t.name}".`);
-              }}
               onAddWidget={(type) => addWidgetToWorkspace(type)}
               onOpenWidgetStore={() => setShowStore(true)}
               onOpenFullSettings={() => setShowGlobalSettings(true)}
-              onShowNotice={showNotice}
             />
 
             <div
@@ -2038,11 +2619,26 @@ export default function App() {
                 onOpenStore={() => setShowStore(true)}
                 onUpdateWorkspace={(nextWs) => {
                   if (settings.autoSaveLayout) {
-                    updateActiveProject((p) => ({ ...p, workspace: nextWs }));
+                    updateActiveProject((p) => ({
+                      ...p,
+                      workspace: nextWs,
+                      connectionGraph: p.connectionGraph?.nodes.length
+                        ? syncWidgetTitlesInGraph(p.connectionGraph, nextWs.widgets)
+                        : p.connectionGraph,
+                    }));
                   } else {
                     setProjects((prev) =>
                       prev.map((p) =>
-                        p.id === activeProject.id ? { ...p, workspace: nextWs, updatedAt: Date.now() } : p
+                        p.id === activeProject.id
+                          ? {
+                              ...p,
+                              workspace: nextWs,
+                              connectionGraph: p.connectionGraph?.nodes.length
+                                ? syncWidgetTitlesInGraph(p.connectionGraph, nextWs.widgets)
+                                : p.connectionGraph,
+                              updatedAt: Date.now(),
+                            }
+                          : p
                       )
                     );
                   }
@@ -2054,7 +2650,7 @@ export default function App() {
                 }}
                 onCloseSettingsPanel={() => setShowWidgetSettingsPanel(false)}
                 onDuplicateWidget={duplicateWidget}
-                onCloseWidget={closeWidget}
+                onCloseWidget={requestCloseWidget}
                 renderWidgetBody={(widget) => <WidgetBodyRenderer widget={widget} ctx={ideContext} />}
               />
             </div>
@@ -2085,11 +2681,11 @@ export default function App() {
               }))
             }
             onOpenThemeStore={() => setShowThemeStore(true)}
-            onOpenLayoutsPanel={() =>
+            onOpenWidgetsPanel={() =>
               updateGlobalSettings((s) => ({
                 ...s,
                 sidePanelOpen: true,
-                activeActivitySection: 'layouts',
+                activeActivitySection: 'widgets',
               }))
             }
           />
@@ -2125,6 +2721,64 @@ export default function App() {
                   : [...s.favoriteWidgetIds, type],
               }))
             }
+          />
+
+          {/* Full-screen Visual Widget Connection Editor Overlay */}
+          {showConnectionEditor && (
+            <div className="fixed inset-0 z-40 flex flex-col">
+              <ConnectionEditorView
+                graph={activeProject.connectionGraph || createDefaultConnectionGraph()}
+                workspaceWidgets={activeProject.workspace.widgets}
+                templates={settings.connectionTemplates || []}
+                nodeInputs={connectionNodeInputs}
+                nodeOutputs={connectionNodeOutputs}
+                logs={connectionLogs}
+                errors={connectionErrors}
+                onUpdateGraph={(nextGraph) =>
+                  updateActiveProject((p) => ({ ...p, connectionGraph: nextGraph }))
+                }
+                onTestNodeOutput={(nodeId, portId, samplePayload) => {
+                  propagateConnectionNodeOutput(nodeId, portId, samplePayload, undefined, true);
+                  showNotice('ok', 'Triggered connection test signal downstream.');
+                }}
+                onApplyTemplate={handleApplyConnectionTemplate}
+                onSaveTemplates={(updater) =>
+                  updateGlobalSettings((s) => ({
+                    ...s,
+                    connectionTemplates: updater(s.connectionTemplates || []),
+                  }))
+                }
+                onClearLogsAndErrors={() => {
+                  setConnectionLogs([]);
+                  setConnectionErrors([]);
+                }}
+                onSaveProjectNow={() => void flushProjectSave()}
+                onClose={() => setShowConnectionEditor(false)}
+                onNotice={showNotice}
+              />
+            </div>
+          )}
+
+          {/* Connected Widget Deletion Confirmation Dialog */}
+          <ConfirmDialog
+            open={Boolean(pendingDeleteWidgetConfirm)}
+            title="Delete Connected Widget?"
+            message={
+              pendingDeleteWidgetConfirm
+                ? `"${pendingDeleteWidgetConfirm.title}" currently has ${pendingDeleteWidgetConfirm.count} active connection(s) in the Widget Connection Graph. Removing this widget will also remove its node and linked connections.`
+                : ''
+            }
+            confirmLabel="Remove Widget & Connections"
+            cancelLabel="Cancel"
+            danger
+            onConfirm={() => {
+              if (pendingDeleteWidgetConfirm) {
+                executeCloseWidget(pendingDeleteWidgetConfirm.widgetId);
+                showNotice('ok', `Removed "${pendingDeleteWidgetConfirm.title}" and cleaned up linked connections.`);
+              }
+              setPendingDeleteWidgetConfirm(null);
+            }}
+            onCancel={() => setPendingDeleteWidgetConfirm(null)}
           />
         </div>
       )}

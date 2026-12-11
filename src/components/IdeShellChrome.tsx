@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
   Boxes,
-  Braces,
   ChevronDown,
   Command,
   Download,
@@ -24,22 +23,13 @@ import {
   Save,
   Settings,
   Square,
-  Star,
-  Trash2,
   Unlock,
-  Upload,
+  Workflow,
   Wrench,
   X,
 } from 'lucide-react';
 import { getCatalogItem, WIDGET_CATALOG } from '../data/catalog';
-import {
-  buildWorkspaceFromSavedLayout,
-  extractSavedSlotsFromWorkspace,
-  serializeLayoutJson,
-  STANDARD_LAYOUT_PRESETS,
-  validateImportedLayoutJson,
-} from '../data/layouts';
-import { getAllAvailableThemes as getAllThemes } from '../data/themes';
+import { STANDARD_LAYOUT_PRESETS } from '../data/layouts';
 import {
   ActivitySectionId,
   CppStandard,
@@ -50,8 +40,6 @@ import {
   WidgetTypeId,
 } from '../types';
 import { packPanelsTightly } from '../utils/cppUtils';
-import { serializeSnippetsJson, validateSnippetsImportJson } from '../utils/devUtils';
-import { createId } from '../utils/storage';
 import { AiAssistantWidget, GitClientWidget, GlobalSearchWidget } from './AdvancedWidgets';
 import { FileExplorerView } from './FileExplorerView';
 import { IconResolver } from './IconResolver';
@@ -59,8 +47,6 @@ import {
   Button,
   Dropdown,
   IconButton,
-  SearchInput,
-  StatusIndicator,
   Tooltip,
 } from './ui';
 import type { IdeActionsContext } from './WidgetsContent';
@@ -85,6 +71,7 @@ export interface IdeTopBarProps {
   onApplyLayout: (layout: SavedLayoutDefinition) => void;
   onToggleEditMode: () => void;
   onOpenWidgetStore: () => void;
+  onOpenConnectionEditor: () => void;
   onOpenSettings: () => void;
   onOpenThemeStore: () => void;
   onOpenCommandPalette: () => void;
@@ -109,6 +96,7 @@ export function IdeTopBar({
   onApplyLayout,
   onToggleEditMode,
   onOpenWidgetStore,
+  onOpenConnectionEditor,
   onOpenSettings,
   onOpenThemeStore,
   onOpenCommandPalette,
@@ -311,6 +299,17 @@ export function IdeTopBar({
           <span className="hidden sm:inline">Widgets</span>
         </Button>
 
+        {/* Widget Connection Editor */}
+        <Button
+          size="xs"
+          variant="secondary"
+          onClick={onOpenConnectionEditor}
+          title="Open Widget Connection Editor (Workflow & Data Wiring)"
+        >
+          <Workflow className="w-3.5 h-3.5" style={{ color: 'var(--yuzu-accent)' }} aria-hidden="true" />
+          <span className="hidden sm:inline">Connections</span>
+        </Button>
+
         {/* Settings */}
         <IconButton
           label="Open Settings"
@@ -335,6 +334,12 @@ export function IdeTopBar({
               label: 'Command Palette',
               description: settings.shortcuts['command-palette'],
               icon: <Command className="w-3.5 h-3.5" />,
+            },
+            {
+              id: 'connection-editor',
+              label: 'Widget Connection Editor',
+              description: 'Visual node wiring & workflows',
+              icon: <Workflow className="w-3.5 h-3.5" />,
             },
             {
               id: 'theme-store',
@@ -368,6 +373,7 @@ export function IdeTopBar({
           ]}
           onSelect={(actId) => {
             if (actId === 'cmd-palette') onOpenCommandPalette();
+            else if (actId === 'connection-editor') onOpenConnectionEditor();
             else if (actId === 'theme-store') onOpenThemeStore();
             else if (actId === 'toggle-activity')
               onUpdateSettings((s) => ({ ...s, activityBarVisible: !s.activityBarVisible }));
@@ -387,14 +393,17 @@ export function IdeTopBar({
 /* 2. Activity Bar & Resizable / Pinnable Side Panel                  */
 /* ------------------------------------------------------------------ */
 
-const ACTIVITY_ITEMS: Array<{ id: ActivitySectionId; label: string; icon: React.ReactNode }> = [
+const ACTIVITY_ITEMS: Array<{
+  id: ActivitySectionId | 'theme-store';
+  label: string;
+  icon: React.ReactNode;
+  isAction?: boolean;
+}> = [
   { id: 'explorer', label: 'File Explorer', icon: <FolderTree className="w-4 h-4" /> },
   { id: 'search', label: 'Global Search', icon: <FileSearch className="w-4 h-4" /> },
   { id: 'widgets', label: 'Widgets', icon: <Boxes className="w-4 h-4" /> },
-  { id: 'layouts', label: 'Layout Manager', icon: <LayoutGrid className="w-4 h-4" /> },
-  { id: 'snippets', label: 'Snippets', icon: <Braces className="w-4 h-4" /> },
   { id: 'problems', label: 'Problems & Diagnostics', icon: <AlertTriangle className="w-4 h-4" /> },
-  { id: 'themes', label: 'Themes', icon: <Palette className="w-4 h-4" /> },
+  { id: 'theme-store', label: 'Theme Store', icon: <Palette className="w-4 h-4" />, isAction: true },
   { id: 'git', label: 'Git Source Control', icon: <GitBranch className="w-4 h-4" /> },
   { id: 'ai', label: 'AI Assistant', icon: <Bot className="w-4 h-4" /> },
   { id: 'settings', label: 'Quick Settings', icon: <Settings className="w-4 h-4" /> },
@@ -402,40 +411,17 @@ const ACTIVITY_ITEMS: Array<{ id: ActivitySectionId; label: string; icon: React.
 
 export function ActivityBarAndSidePanel({
   ctx,
-  previewTheme,
-  onStartPreviewTheme,
-  onCancelPreviewTheme,
-  onApplyTheme,
   onAddWidget,
   onOpenWidgetStore,
   onOpenFullSettings,
-  onShowNotice,
 }: {
   ctx: IdeActionsContext;
-  previewTheme: ThemeDefinition | null;
-  onStartPreviewTheme: (t: ThemeDefinition) => void;
-  onCancelPreviewTheme: () => void;
-  onApplyTheme: (t: ThemeDefinition) => void;
   onAddWidget: (type: WidgetTypeId) => void;
   onOpenWidgetStore: () => void;
   onOpenFullSettings: () => void;
-  onShowNotice: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const { settings, project } = ctx;
   const [resizingWidth, setResizingWidth] = useState(false);
-
-  // Side Panel sub-states
-  const [layoutSearch, setLayoutSearch] = useState('');
-  const [newLayoutName, setNewLayoutName] = useState('');
-  const [newLayoutDesc, setNewLayoutDesc] = useState('');
-  const [renamingLayoutId, setRenamingLayoutId] = useState<string | null>(null);
-  const [renameLayoutName, setRenameLayoutName] = useState('');
-  const layoutImportRef = useRef<HTMLInputElement | null>(null);
-
-  const [snipFilter, setSnipFilter] = useState('');
-  const [snipCatFilter, setSnipCatFilter] = useState('All');
-  const [snipOnlyFav, setSnipOnlyFav] = useState(false);
-  const snipImportRef = useRef<HTMLInputElement | null>(null);
 
   // Drag-resize Side Panel width
   useEffect(() => {
@@ -454,7 +440,11 @@ export function ActivityBarAndSidePanel({
     };
   }, [resizingWidth, settings.activityBarVisible, ctx]);
 
-  const handleSelectActivity = (id: ActivitySectionId) => {
+  const handleSelectActivity = (id: ActivitySectionId | 'theme-store') => {
+    if (id === 'theme-store') {
+      ctx.openThemeStore();
+      return;
+    }
     if (settings.sidePanelOpen && settings.activeActivitySection === id) {
       ctx.updateGlobalSettings((s) => ({ ...s, sidePanelOpen: false }));
     } else {
@@ -465,76 +455,6 @@ export function ActivityBarAndSidePanel({
       }));
     }
   };
-
-  const allLayouts = useMemo(
-    () => [...STANDARD_LAYOUT_PRESETS, ...settings.customLayouts],
-    [settings.customLayouts]
-  );
-
-  const filteredLayouts = useMemo(() => {
-    const q = layoutSearch.trim().toLowerCase();
-    return q
-      ? allLayouts.filter(
-          (l) => l.name.toLowerCase().includes(q) || l.description.toLowerCase().includes(q)
-        )
-      : allLayouts;
-  }, [allLayouts, layoutSearch]);
-
-  const handleSaveCurrentLayout = (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newLayoutName.trim();
-    if (!name) return;
-    const slots = extractSavedSlotsFromWorkspace(project.workspace);
-    if (slots.length === 0) {
-      onShowNotice('err', 'Add at least one widget before saving a layout.');
-      return;
-    }
-    const saved: SavedLayoutDefinition = {
-      id: createId('layout'),
-      name,
-      description: newLayoutDesc.trim() || `Saved from "${project.name}" (${slots.length} panels).`,
-      presetId: 'custom',
-      slots,
-      isBuiltin: false,
-      isFavorite: false,
-      updatedAt: Date.now(),
-    };
-    ctx.updateGlobalSettings((s) => ({
-      ...s,
-      customLayouts: [saved, ...s.customLayouts],
-      recentLayoutIds: [saved.id, ...s.recentLayoutIds.filter((id) => id !== saved.id)].slice(0, 8),
-    }));
-    ctx.updateProject((p) => ({ ...p, activeLayoutId: saved.id }));
-    setNewLayoutName('');
-    setNewLayoutDesc('');
-    onShowNotice('ok', `Saved custom layout "${saved.name}".`);
-  };
-
-  const allThemes = useMemo(() => getAllThemes(settings), [settings]);
-  const installedThemes = useMemo(
-    () => allThemes.filter((t) => settings.installedThemeIds.includes(t.id)),
-    [allThemes, settings.installedThemeIds]
-  );
-
-  const snippetCategories = useMemo(() => {
-    const cats = new Set<string>();
-    project.snippets.forEach((s) => cats.add(s.category || 'General'));
-    return ['All', ...Array.from(cats)];
-  }, [project.snippets]);
-
-  const filteredSnippets = useMemo(() => {
-    const q = snipFilter.trim().toLowerCase();
-    return project.snippets.filter((s) => {
-      if (snipOnlyFav && !s.isFavorite) return false;
-      if (snipCatFilter !== 'All' && (s.category || 'General') !== snipCatFilter) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.prefix.toLowerCase().includes(q) ||
-        (s.tags || []).some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [project.snippets, snipFilter, snipCatFilter, snipOnlyFav]);
 
   const activeMeta = ACTIVITY_ITEMS.find((a) => a.id === settings.activeActivitySection) || ACTIVITY_ITEMS[0];
 
@@ -555,13 +475,13 @@ export function ActivityBarAndSidePanel({
           }}
         >
           {ACTIVITY_ITEMS.map((item) => {
-            const isActive = settings.sidePanelOpen && settings.activeActivitySection === item.id;
+            const isActive = !item.isAction && settings.sidePanelOpen && settings.activeActivitySection === item.id;
             return (
               <Tooltip key={item.id} content={item.label} side="right">
                 <button
                   type="button"
                   aria-label={item.label}
-                  aria-pressed={isActive}
+                  aria-pressed={item.isAction ? undefined : isActive}
                   onClick={() => handleSelectActivity(item.id)}
                   className="w-9 h-9 flex items-center justify-center relative cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
                   style={{
@@ -715,371 +635,6 @@ export function ActivityBarAndSidePanel({
               </div>
             )}
 
-            {settings.activeActivitySection === 'layouts' && (
-              <div className="h-full overflow-y-auto p-3 space-y-3 text-xs">
-                <SearchInput
-                  value={layoutSearch}
-                  onChange={setLayoutSearch}
-                  placeholder="Filter 10 presets & custom layouts..."
-                  ariaLabel="Search layouts"
-                />
-
-                {/* Save Current Layout */}
-                <form
-                  onSubmit={handleSaveCurrentLayout}
-                  className="p-2.5 border space-y-2"
-                  style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
-                >
-                  <div className="font-semibold text-[11px]">Save Current Workspace Layout</div>
-                  <input
-                    type="text"
-                    value={newLayoutName}
-                    onChange={(e) => setNewLayoutName(e.target.value)}
-                    placeholder="Custom layout name..."
-                    aria-label="New custom layout name"
-                    className="w-full px-2 py-1 border outline-none"
-                    style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
-                  />
-                  <input
-                    type="text"
-                    value={newLayoutDesc}
-                    onChange={(e) => setNewLayoutDesc(e.target.value)}
-                    placeholder="Description (optional)"
-                    aria-label="New custom layout description"
-                    className="w-full px-2 py-1 border outline-none"
-                    style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
-                  />
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <Button type="submit" size="xs" variant="primary" disabled={!newLayoutName.trim()}>
-                      <Save className="w-3 h-3" />
-                      Save Layout
-                    </Button>
-                    <input
-                      ref={layoutImportRef}
-                      type="file"
-                      accept="application/json,.json"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          try {
-                            const parsed = JSON.parse(String(reader.result));
-                            const check = validateImportedLayoutJson(parsed);
-                            if (!check.valid) {
-                              onShowNotice('err', check.error);
-                              return;
-                            }
-                            ctx.updateGlobalSettings((s) => ({
-                              ...s,
-                              customLayouts: [check.layout, ...s.customLayouts],
-                            }));
-                            onShowNotice('ok', `Imported layout "${check.layout.name}".`);
-                          } catch {
-                            onShowNotice('err', 'Invalid layout JSON file.');
-                          }
-                        };
-                        reader.readAsText(file);
-                        e.target.value = '';
-                      }}
-                    />
-                    <Button size="xs" variant="secondary" onClick={() => layoutImportRef.current?.click()}>
-                      <Upload className="w-3 h-3" />
-                      Import
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => ctx.applySavedLayout(STANDARD_LAYOUT_PRESETS[0], true)}
-                    >
-                      Restore Default
-                    </Button>
-                  </div>
-                </form>
-
-                {/* Layout List */}
-                <div className="space-y-2">
-                  {filteredLayouts.map((layout) => {
-                    const isActive = project.activeLayoutId === layout.id;
-                    const isFav = settings.favoriteLayoutIds.includes(layout.id);
-                    const isRenaming = renamingLayoutId === layout.id;
-                    return (
-                      <div
-                        key={layout.id}
-                        className="p-2.5 border space-y-2"
-                        style={{
-                          borderColor: isActive ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
-                          backgroundColor: isActive ? 'var(--yuzu-accent-soft)' : 'var(--yuzu-bg)',
-                        }}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            {isRenaming ? (
-                              <form
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  if (!renameLayoutName.trim()) return;
-                                  ctx.updateGlobalSettings((s) => ({
-                                    ...s,
-                                    customLayouts: s.customLayouts.map((cl) =>
-                                      cl.id === layout.id ? { ...cl, name: renameLayoutName.trim() } : cl
-                                    ),
-                                  }));
-                                  setRenamingLayoutId(null);
-                                }}
-                                className="flex gap-1"
-                              >
-                                <input
-                                  type="text"
-                                  value={renameLayoutName}
-                                  onChange={(e) => setRenameLayoutName(e.target.value)}
-                                  className="flex-1 px-1.5 py-0.5 border text-xs outline-none"
-                                  style={{ backgroundColor: 'var(--yuzu-surface)', borderColor: 'var(--yuzu-border)' }}
-                                  autoFocus
-                                />
-                                <Button type="submit" size="xs" variant="primary">Save</Button>
-                              </form>
-                            ) : (
-                              <>
-                                <div className="font-display font-semibold flex items-center gap-1.5 truncate">
-                                  <span className="truncate">{layout.name}</span>
-                                  <span className="text-[10px] font-normal" style={{ color: 'var(--yuzu-text-subtle)' }}>
-                                    {layout.isBuiltin ? 'Preset' : 'Custom'}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] line-clamp-2 mt-0.5" style={{ color: 'var(--yuzu-text-muted)' }}>
-                                  {layout.description}
-                                </p>
-                              </>
-                            )}
-                          </div>
-                          <IconButton
-                            size="xs"
-                            label={isFav ? `Unfavorite ${layout.name}` : `Favorite ${layout.name}`}
-                            onClick={() =>
-                              ctx.updateGlobalSettings((s) => ({
-                                ...s,
-                                favoriteLayoutIds: isFav
-                                  ? s.favoriteLayoutIds.filter((id) => id !== layout.id)
-                                  : [...s.favoriteLayoutIds, layout.id],
-                              }))
-                            }
-                          >
-                            <Star
-                              className="w-3.5 h-3.5"
-                              fill={isFav ? 'var(--yuzu-yellow)' : 'none'}
-                              style={{ color: isFav ? 'var(--yuzu-yellow)' : 'var(--yuzu-text-subtle)' }}
-                            />
-                          </IconButton>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            size="xs"
-                            variant={isActive ? 'secondary' : 'primary'}
-                            onClick={() => ctx.applySavedLayout(layout, true)}
-                          >
-                            Apply
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => {
-                              const copy: SavedLayoutDefinition = {
-                                ...layout,
-                                id: createId('layout'),
-                                name: `${layout.name} (Copy)`,
-                                presetId: 'custom',
-                                isBuiltin: false,
-                                updatedAt: Date.now(),
-                              };
-                              ctx.updateGlobalSettings((s) => ({
-                                ...s,
-                                customLayouts: [copy, ...s.customLayouts],
-                              }));
-                              onShowNotice('ok', `Duplicated layout "${copy.name}".`);
-                            }}
-                          >
-                            Duplicate
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => {
-                              const json = serializeLayoutJson(layout);
-                              const blob = new Blob([json], { type: 'application/json' });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement('a');
-                              a.href = url;
-                              a.download = `${layout.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.yuzu-layout.json`;
-                              a.click();
-                              URL.revokeObjectURL(url);
-                            }}
-                          >
-                            Export
-                          </Button>
-                          {!layout.isBuiltin && (
-                            <>
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                onClick={() => {
-                                  setRenamingLayoutId(layout.id);
-                                  setRenameLayoutName(layout.name);
-                                }}
-                              >
-                                Rename
-                              </Button>
-                              <IconButton
-                                size="xs"
-                                tone="danger"
-                                label={`Delete layout ${layout.name}`}
-                                onClick={() =>
-                                  ctx.updateGlobalSettings((s) => ({
-                                    ...s,
-                                    customLayouts: s.customLayouts.filter((cl) => cl.id !== layout.id),
-                                  }))
-                                }
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </IconButton>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {settings.activeActivitySection === 'snippets' && (
-              <div className="h-full overflow-y-auto p-3 space-y-2.5 text-xs">
-                <SearchInput
-                  value={snipFilter}
-                  onChange={setSnipFilter}
-                  placeholder="Search snippets or tags..."
-                  ariaLabel="Search snippets"
-                />
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <select
-                    aria-label="Filter snippet category"
-                    value={snipCatFilter}
-                    onChange={(e) => setSnipCatFilter(e.target.value)}
-                    className="flex-1 px-2 py-1 border text-[11px] outline-none"
-                    style={{ backgroundColor: 'var(--yuzu-bg)', borderColor: 'var(--yuzu-border)' }}
-                  >
-                    {snippetCategories.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    active={snipOnlyFav}
-                    onClick={() => setSnipOnlyFav((v) => !v)}
-                  >
-                    Favorites
-                  </Button>
-                  <input
-                    ref={snipImportRef}
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        try {
-                          const parsed = JSON.parse(String(reader.result));
-                          const res = validateSnippetsImportJson(parsed);
-                          if (!res.valid) {
-                            onShowNotice('err', res.error);
-                            return;
-                          }
-                          ctx.updateProject((p) => ({
-                            ...p,
-                            snippets: [...res.snippets, ...p.snippets],
-                          }));
-                          onShowNotice('ok', `Imported ${res.snippets.length} snippet(s).`);
-                        } catch {
-                          onShowNotice('err', 'Invalid snippets JSON.');
-                        }
-                      };
-                      reader.readAsText(f);
-                      e.target.value = '';
-                    }}
-                  />
-                  <Button size="xs" variant="secondary" onClick={() => snipImportRef.current?.click()}>
-                    Import
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => {
-                      const json = serializeSnippetsJson(project.snippets);
-                      const blob = new Blob([json], { type: 'application/json' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-snippets.json`;
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                  >
-                    Export
-                  </Button>
-                </div>
-
-                <div className="space-y-1.5">
-                  {filteredSnippets.map((s) => (
-                    <div
-                      key={s.id}
-                      className="p-2 border space-y-1"
-                      style={{ borderColor: 'var(--yuzu-border)', backgroundColor: 'var(--yuzu-bg)' }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="font-semibold truncate">
-                          {s.name}{' '}
-                          <span className="font-mono text-[10px]" style={{ color: 'var(--yuzu-text-muted)' }}>
-                            ({s.prefix})
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <IconButton
-                            size="xs"
-                            label={s.isFavorite ? 'Unfavorite snippet' : 'Favorite snippet'}
-                            onClick={() =>
-                              ctx.updateProject((p) => ({
-                                ...p,
-                                snippets: p.snippets.map((it) =>
-                                  it.id === s.id ? { ...it, isFavorite: !it.isFavorite } : it
-                                ),
-                              }))
-                            }
-                          >
-                            <Star
-                              className="w-3 h-3"
-                              fill={s.isFavorite ? 'var(--yuzu-yellow)' : 'none'}
-                              style={{ color: s.isFavorite ? 'var(--yuzu-yellow)' : 'var(--yuzu-text-subtle)' }}
-                            />
-                          </IconButton>
-                          <Button size="xs" variant="primary" onClick={() => ctx.insertTextIntoActiveEditor(s.code)}>
-                            Insert
-                          </Button>
-                        </div>
-                      </div>
-                      <pre className="font-mono text-[10px] opacity-80 overflow-x-auto max-h-16">{s.code}</pre>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
             {settings.activeActivitySection === 'problems' && (
               <div className="h-full overflow-y-auto p-3 space-y-3 text-xs">
                 <div className="space-y-1.5">
@@ -1137,58 +692,6 @@ export function ActivityBarAndSidePanel({
                       </button>
                     ))
                   )}
-                </div>
-              </div>
-            )}
-
-            {settings.activeActivitySection === 'themes' && (
-              <div className="h-full overflow-y-auto p-3 space-y-3 text-xs">
-                <div className="flex items-center gap-2">
-                  <Button variant="primary" className="flex-1" onClick={ctx.openThemeStore}>
-                    <Palette className="w-3.5 h-3.5" />
-                    Open Theme Store
-                  </Button>
-                  {previewTheme && (
-                    <Button variant="secondary" onClick={onCancelPreviewTheme}>
-                      Cancel Preview
-                    </Button>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  {installedThemes.map((t) => {
-                    const isApplied = settings.theme === t.id && !previewTheme;
-                    const isPrev = previewTheme?.id === t.id;
-                    return (
-                      <div
-                        key={t.id}
-                        className="p-2.5 border space-y-2"
-                        style={{
-                          borderColor: isApplied || isPrev ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
-                          backgroundColor: 'var(--yuzu-bg)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold truncate">{t.name}</span>
-                          {isApplied && <StatusIndicator tone="ok" label="Active" />}
-                          {isPrev && <StatusIndicator tone="accent" label="Preview" />}
-                        </div>
-                        <div className="flex h-3 border" style={{ borderColor: 'var(--yuzu-border)' }}>
-                          <span className="flex-1" style={{ backgroundColor: t.colors.background }} />
-                          <span className="flex-1" style={{ backgroundColor: t.colors.surface }} />
-                          <span className="flex-1" style={{ backgroundColor: t.colors.accent }} />
-                          <span className="flex-1" style={{ backgroundColor: t.colors.editorBg }} />
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Button size="xs" variant="secondary" onClick={() => onStartPreviewTheme(t)}>
-                            Preview
-                          </Button>
-                          <Button size="xs" variant="primary" onClick={() => onApplyTheme(t)}>
-                            Apply
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
                 </div>
               </div>
             )}
@@ -1318,7 +821,7 @@ export function IdeStatusBar({
   onCycleTabSize,
   onToggleLineEnding,
   onOpenThemeStore,
-  onOpenLayoutsPanel,
+  onOpenWidgetsPanel,
 }: {
   project: ProjectData;
   settings: GlobalSettings;
@@ -1330,7 +833,7 @@ export function IdeStatusBar({
   onCycleTabSize: (next: number) => void;
   onToggleLineEnding: () => void;
   onOpenThemeStore: () => void;
-  onOpenLayoutsPanel: () => void;
+  onOpenWidgetsPanel: () => void;
 }) {
   if (!settings.statusBarVisible) return null;
 
@@ -1360,9 +863,9 @@ export function IdeStatusBar({
         </span>
         <button
           type="button"
-          onClick={onOpenLayoutsPanel}
+          onClick={onOpenWidgetsPanel}
           className="hover:underline cursor-pointer"
-          title="Open Layout Manager"
+          title="Open Widgets Panel"
         >
           {Object.keys(project.workspace.widgets).length} widget(s)
         </button>

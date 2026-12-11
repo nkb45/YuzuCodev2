@@ -41,6 +41,7 @@ import {
   TableProperties,
   Terminal,
   Trophy,
+  Workflow,
   Zap,
 } from 'lucide-react';
 
@@ -87,6 +88,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string; style?:
   FileCode2,
   Cpu,
   Trophy,
+  Workflow,
 };
 
 export const SELECTABLE_ICONS = [

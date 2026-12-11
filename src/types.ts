@@ -23,10 +23,7 @@ export type ActivitySectionId =
   | 'explorer'
   | 'search'
   | 'widgets'
-  | 'layouts'
-  | 'snippets'
   | 'problems'
-  | 'themes'
   | 'git'
   | 'ai'
   | 'settings';
@@ -175,6 +172,7 @@ export type WidgetTypeId =
   | 'appearance-customization'
   | 'layout-settings'
   | 'widget-list'
+  | 'connection-editor'
   // H. Custom User Widgets
   | 'custom-widget';
 
@@ -386,6 +384,201 @@ export interface ProjectData {
   todos: TodoItem[];
   studyNotes: StudyNote[];
   workHistory?: WorkHistoryEntry[];
+  connectionGraph?: ProjectConnectionGraph;
+}
+
+/* ------------------------------------------------------------------ */
+/* Widget Connection System Types                                     */
+/* ------------------------------------------------------------------ */
+
+export type PortDirection = 'input' | 'output';
+
+export type BuiltInPortDataType =
+  | 'any'
+  | 'string'
+  | 'number'
+  | 'boolean'
+  | 'object'
+  | 'array'
+  | 'code'
+  | 'file'
+  | 'execution-result'
+  | 'event';
+
+export type PortDataType = BuiltInPortDataType | `custom:${string}`;
+
+export interface PortDefinition {
+  portId: string;
+  name: string;
+  description: string;
+  direction: PortDirection;
+  dataType: PortDataType;
+  required: boolean;
+  multipleConnections: boolean;
+  enabled: boolean;
+}
+
+export type ConnectionNodeKind = 'widget' | 'transform' | 'logic' | 'utility';
+
+export type TransformNodeKind =
+  | 'string-to-number'
+  | 'number-to-string'
+  | 'object-to-json'
+  | 'json-to-object'
+  | 'array-filter'
+  | 'array-map'
+  | 'boolean-condition'
+  | 'custom-transformer';
+
+export type LogicNodeKind =
+  | 'if'
+  | 'else'
+  | 'switch'
+  | 'and'
+  | 'or'
+  | 'not'
+  | 'compare'
+  | 'filter';
+
+export type UtilityNodeKind = 'notification' | 'error-viewer';
+
+export type ConnectionEventType =
+  | 'file.changed'
+  | 'file.saved'
+  | 'editor.selectionChanged'
+  | 'editor.contentChanged'
+  | 'execution.started'
+  | 'execution.completed'
+  | 'execution.failed'
+  | 'test.completed'
+  | 'test.failed'
+  | 'widget.created'
+  | 'widget.deleted'
+  | 'workspace.changed';
+
+export interface ConnectionNode {
+  nodeId: string;
+  kind: ConnectionNodeKind;
+  widgetId?: string;
+  widgetType?: WidgetTypeId;
+  subKind?: TransformNodeKind | LogicNodeKind | UtilityNodeKind;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+  disabled?: boolean;
+  config: Record<string, unknown>;
+  ports: PortDefinition[];
+}
+
+export interface ConnectionMetadata {
+  label?: string;
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastTriggeredAt?: number;
+  triggerCount?: number;
+  lastError?: string | null;
+  lastPayloadSummary?: string;
+}
+
+export interface WidgetConnection {
+  connectionId: string;
+  sourceNodeId: string;
+  sourceWidgetId: string;
+  sourcePortId: string;
+  targetNodeId: string;
+  targetWidgetId: string;
+  targetPortId: string;
+  enabled: boolean;
+  paused?: boolean;
+  metadata: ConnectionMetadata;
+}
+
+export interface ConnectionEvent {
+  eventId: string;
+  type: ConnectionEventType;
+  sourceNodeId: string;
+  sourceWidgetId: string;
+  sourcePortId?: string;
+  timestamp: number;
+  depth: number;
+  visitedNodeIds: string[];
+  visitedConnectionIds: string[];
+  payload: unknown;
+}
+
+export interface ConnectionErrorRecord {
+  id: string;
+  timestamp: number;
+  connectionId?: string;
+  nodeId?: string;
+  code: string;
+  message: string;
+}
+
+export interface ConnectionExecutionLogEntry {
+  id: string;
+  timestamp: number;
+  connectionId?: string;
+  sourceNodeId: string;
+  targetNodeId?: string;
+  eventType?: ConnectionEventType;
+  portId: string;
+  status: 'delivered' | 'filtered' | 'blocked' | 'error';
+  summary: string;
+}
+
+export interface ConnectionViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface ProjectConnectionGraph {
+  version: 1;
+  nodes: ConnectionNode[];
+  connections: WidgetConnection[];
+  viewport: ConnectionViewport;
+  customDataTypes: string[];
+  allowControlledCycles: boolean;
+  maxCycleIterations: number;
+  maxHopsPerEvent: number;
+  savedAt: number;
+}
+
+export interface ConnectionTemplateNodeSpec {
+  key: string;
+  kind: ConnectionNodeKind;
+  widgetType?: WidgetTypeId;
+  subKind?: TransformNodeKind | LogicNodeKind | UtilityNodeKind;
+  title: string;
+  x: number;
+  y: number;
+  config?: Record<string, unknown>;
+}
+
+export interface ConnectionTemplateLinkSpec {
+  sourceKey: string;
+  sourcePortId: string;
+  targetKey: string;
+  targetPortId: string;
+  label?: string;
+}
+
+export interface ConnectionTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  isBuiltin: boolean;
+  requiredWidgetTypes: WidgetTypeId[];
+  nodes: ConnectionTemplateNodeSpec[];
+  connections: ConnectionTemplateLinkSpec[];
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface GlobalSettings {
@@ -439,6 +632,7 @@ export interface GlobalSettings {
   favoriteWidgetIds: WidgetTypeId[];
   recentCommands: string[];
   widgetAddOrder: WidgetTypeId[];
+  connectionTemplates?: ConnectionTemplate[];
 }
 
 export interface BackupPayload {

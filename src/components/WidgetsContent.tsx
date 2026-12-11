@@ -12,10 +12,15 @@ import {
 import { ALGORITHM_TEMPLATES, getCatalogItem } from '../data/catalog';
 import {
   CodeSnippet,
+  ConnectionErrorRecord,
+  ConnectionEventType,
+  ConnectionExecutionLogEntry,
+  ConnectionTemplate,
   CppStandard,
   ExecutionRecord,
   GlobalSettings,
   ProblemItem,
+  ProjectConnectionGraph,
   ProjectData,
   SavedLayoutDefinition,
   StudyNote,
@@ -24,6 +29,7 @@ import {
   ThemeDefinition,
   WidgetInstance,
 } from '../types';
+import { createDefaultConnectionGraph } from '../utils/connectionEngine';
 import {
   computeOutputDiff,
   evaluateMathExpression,
@@ -45,6 +51,7 @@ import {
   WidgetErrorBoundary,
 } from './AdvancedWidgets';
 import { CodeEditorPane, EditorRegisteredActions } from './CodeEditorPane';
+import { ConnectionEditorView } from './ConnectionEditorView';
 import { FileExplorerView } from './FileExplorerView';
 
 export interface PendingAiSelectionInfo {
@@ -95,6 +102,27 @@ export interface IdeActionsContext {
   activeThemeDef: ThemeDefinition;
   openThemeStore: () => void;
   openGlobalSettings: () => void;
+  connectionNodeInputs: Record<string, Record<string, unknown>>;
+  connectionNodeOutputs: Record<string, Record<string, unknown>>;
+  connectionLogs: ConnectionExecutionLogEntry[];
+  connectionErrors: ConnectionErrorRecord[];
+  emitWidgetSignal: (
+    widgetId: string,
+    portId: string,
+    payload: unknown,
+    eventType?: ConnectionEventType
+  ) => void;
+  openConnectionEditor: () => void;
+  onUpdateConnectionGraph: (nextGraph: ProjectConnectionGraph) => void;
+  onTestConnectionNodeOutput: (nodeId: string, portId: string, samplePayload: unknown) => void;
+  onApplyConnectionTemplate: (
+    template: ConnectionTemplate,
+    autoAddMissing: boolean,
+    replaceExisting: boolean
+  ) => void;
+  onClearConnectionLogsAndErrors: () => void;
+  onSaveProjectNow: () => void;
+  onNotice: (kind: 'ok' | 'err', text: string) => void;
 }
 
 function VerdictBadge({ verdict }: { verdict: string }) {
@@ -211,6 +239,15 @@ function TerminalWidget({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActio
   const [cmdInput, setCmdInput] = useState('');
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [histCursor, setHistCursor] = useState(-1);
+
+  useEffect(() => {
+    if (!Array.isArray(widget.state.lines)) return;
+    const ext = widget.state.lines as Array<{ id: string; kind: 'cmd' | 'out' | 'err' | 'ok'; text: string }>;
+    if (ext.length !== linesRef.current.length || ext[ext.length - 1]?.id !== linesRef.current[linesRef.current.length - 1]?.id) {
+      linesRef.current = ext;
+      setLines(ext);
+    }
+  }, [widget.state.lines]);
 
   const pushLines = (entries: Array<{ kind: 'cmd' | 'out' | 'err' | 'ok'; text: string }>) => {
     const next = [
@@ -667,13 +704,23 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
   const [calcInput, setCalcInput] = useState('');
   const [calcHistory, setCalcHistory] = useState<Array<{ expr: string; res: string }>>([]);
   const [counterCustom, setCounterCustom] = useState('');
-  const [counterMode, setCounterMode] = useState<'active-file' | 'custom'>('active-file');
+  const [counterMode, setCounterMode] = useState<'active-file' | 'connected' | 'custom'>('active-file');
   const [pickedColor, setPickedColor] = useState('#D97706');
   const [nowTime, setNowTime] = useState(() => new Date());
   const [swRunning, setSwRunning] = useState(false);
   const [swMs, setSwMs] = useState(0);
   const [convBytes, setConvBytes] = useState('256');
   const [convDec, setConvDec] = useState('255');
+
+  const connectedReceivedAt =
+    typeof widget.state.lastConnectionReceivedAt === 'number'
+      ? widget.state.lastConnectionReceivedAt
+      : 0;
+  useEffect(() => {
+    if (widget.type === 'char-line-counter' && connectedReceivedAt > 0) {
+      setCounterMode('connected');
+    }
+  }, [widget.type, connectedReceivedAt]);
 
   useEffect(() => {
     if (widget.type !== 'clock') return;
@@ -725,6 +772,10 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           onSelectTab={(fileId) => {
             ctx.updateWidgetState(widget.id, { activeTabId: fileId });
             ctx.updateProject((p) => ({ ...p, activeFileId: fileId }));
+            const selectedFile = project.files.find((f) => f.id === fileId);
+            if (selectedFile) {
+              ctx.emitWidgetSignal(widget.id, 'code', selectedFile.content, 'file.changed');
+            }
           }}
           onCloseTab={(fileId) => {
             const nextTabs = openTabIds.filter((id) => id !== fileId);
@@ -752,6 +803,13 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
               ...p,
               files: p.files.map((f) => (f.id === fileId ? { ...f, content, updatedAt: Date.now() } : f)),
             }));
+            ctx.emitWidgetSignal(widget.id, 'code', content, 'editor.contentChanged');
+            ctx.emitWidgetSignal(
+              widget.id,
+              'on-content-changed',
+              { type: 'editor.contentChanged', fileId, length: content.length, timestamp: Date.now() },
+              'editor.contentChanged'
+            );
           }}
           onCreateNewFile={() => {
             const nextName = `file_${project.files.length + 1}.cpp`;
@@ -763,7 +821,11 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           onToggleMinimap={() => ctx.updateWidgetState(widget.id, { showMinimap: !showMinimap })}
           onFormatActiveFile={(fileId) => ctx.formatFileById(fileId)}
           onCursorPositionChange={ctx.onCursorPositionChange}
-          onSendSelectionToAi={ctx.onSendSelectionToAi}
+          onSendSelectionToAi={(info) => {
+            ctx.onSendSelectionToAi?.(info);
+            ctx.emitWidgetSignal(widget.id, 'selection', info.selection, 'editor.selectionChanged');
+            ctx.emitWidgetSignal(widget.id, 'on-selection-changed', info, 'editor.selectionChanged');
+          }}
           registerEditorActions={ctx.registerEditorActions}
         />
       );
@@ -777,6 +839,9 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           projectType={project.type}
           onSelectFile={(fileId) => {
             ctx.updateProject((p) => ({ ...p, activeFileId: fileId }));
+            const fileObj = project.files.find((f) => f.id === fileId) || { id: fileId };
+            ctx.emitWidgetSignal(widget.id, 'selected-file', fileObj, 'file.changed');
+            ctx.emitWidgetSignal(widget.id, 'on-file-changed', fileObj, 'file.changed');
           }}
           onOpenInNewEditor={ctx.openInNewEditorWidget}
           onCreateFile={ctx.createNewFile}
@@ -1069,7 +1134,10 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
             </span>
             <button
               type="button"
-              onClick={() => ctx.updateProject((p) => ({ ...p, stdin: '' }))}
+              onClick={() => {
+                ctx.updateProject((p) => ({ ...p, stdin: '' }));
+                ctx.emitWidgetSignal(widget.id, 'stdin', '');
+              }}
               className="px-2 py-0.5 rounded-none border text-[11px] cursor-pointer"
               style={{ borderColor: 'var(--yuzu-border)' }}
             >
@@ -1078,7 +1146,11 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           </div>
           <textarea
             value={project.stdin}
-            onChange={(e) => ctx.updateProject((p) => ({ ...p, stdin: e.target.value }))}
+            onChange={(e) => {
+              const nextStdin = e.target.value;
+              ctx.updateProject((p) => ({ ...p, stdin: nextStdin }));
+              ctx.emitWidgetSignal(widget.id, 'stdin', nextStdin);
+            }}
             placeholder="Enter multi-line stdin passed to your C++ program..."
             aria-label="Standard Input"
             className="flex-1 w-full p-2.5 rounded-none border font-mono text-xs outline-none resize-none"
@@ -1089,17 +1161,31 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
 
     case 'stdout-output': {
       const rec = project.lastExecution;
+      const connStdout =
+        typeof widget.state.lastConnectionPayload === 'string' &&
+        typeof widget.state.lastConnectionReceivedAt === 'number' &&
+        widget.state.lastConnectionReceivedAt >= (rec?.timestamp || 0)
+          ? widget.state.lastConnectionPayload
+          : null;
       return (
         <div className="h-full flex flex-col p-2.5 gap-2 text-xs overflow-hidden">
           <div className="flex items-center justify-between gap-2 shrink-0">
             <span className="font-semibold" style={{ color: 'var(--yuzu-text-muted)' }}>
-              {rec ? rec.statusDescription : 'Standard Output (stdout)'}
+              {connStdout !== null
+                ? 'Connected Output'
+                : rec
+                ? rec.statusDescription
+                : 'Standard Output (stdout)'}
             </span>
             <div className="flex items-center gap-1.5">
-              {rec && (
+              {(connStdout !== null || rec) && (
                 <button
                   type="button"
-                  onClick={() => navigator.clipboard?.writeText(rec.stdout || rec.compileOutput || rec.stderr)}
+                  onClick={() =>
+                    navigator.clipboard?.writeText(
+                      connStdout !== null ? connStdout : rec?.stdout || rec?.compileOutput || rec?.stderr || ''
+                    )
+                  }
                   className="px-2 py-0.5 rounded-none border text-[11px] flex items-center gap-1 cursor-pointer"
                   style={{ borderColor: 'var(--yuzu-border)' }}
                 >
@@ -1116,10 +1202,12 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
               backgroundColor: 'var(--yuzu-bg)',
               borderColor: 'var(--yuzu-border)',
               color:
-                rec && rec.errorType !== 'none' ? 'var(--yuzu-red)' : 'var(--yuzu-text)',
+                connStdout === null && rec && rec.errorType !== 'none' ? 'var(--yuzu-red)' : 'var(--yuzu-text)',
             }}
           >
-            {!rec
+            {connStdout !== null
+              ? connStdout || '(empty connected output)'
+              : !rec
               ? 'Run your C++ program to inspect stdout here.'
               : rec.errorType === 'compilation_error'
               ? rec.compileOutput || rec.statusDescription
@@ -1677,7 +1765,11 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setRandPreview(generateRandomTestInput(randCfg))}
+              onClick={() => {
+                const generated = generateRandomTestInput(randCfg);
+                setRandPreview(generated);
+                ctx.emitWidgetSignal(widget.id, 'generated-input', generated);
+              }}
               className="px-3 py-1 rounded-none font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--yuzu-accent)', color: 'var(--yuzu-accent-text)' }}
             >
@@ -1935,7 +2027,11 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           </div>
           <textarea
             value={noteText}
-            onChange={(e) => ctx.updateWidgetState(widget.id, { text: e.target.value })}
+            onChange={(e) => {
+              const val = e.target.value;
+              ctx.updateWidgetState(widget.id, { text: val });
+              ctx.emitWidgetSignal(widget.id, 'text', val);
+            }}
             placeholder="Write scratch notes here..."
             aria-label="Notepad text"
             className="flex-1 p-2 rounded-none border outline-none resize-none leading-relaxed"
@@ -1968,7 +2064,11 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           </div>
           <textarea
             value={project.sharedMarkdown}
-            onChange={(e) => ctx.updateProject((p) => ({ ...p, sharedMarkdown: e.target.value }))}
+            onChange={(e) => {
+              const val = e.target.value;
+              ctx.updateProject((p) => ({ ...p, sharedMarkdown: val }));
+              ctx.emitWidgetSignal(widget.id, 'text', val);
+            }}
             placeholder="# Problem Analysis&#10;Write Markdown notes here..."
             aria-label="Markdown editor"
             className="flex-1 p-2.5 rounded-none border font-mono text-xs outline-none resize-none"
@@ -1999,7 +2099,9 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
               e.preventDefault();
               if (!todoInput.trim()) return;
               const item: TodoItem = { id: createId('todo'), text: todoInput.trim(), done: false };
+              const nextTodos = [...project.todos, item];
               ctx.updateProject((p) => ({ ...p, todos: [...p.todos, item] }));
+              ctx.emitWidgetSignal(widget.id, 'todos', nextTodos);
               setTodoInput('');
             }}
             className="flex gap-1.5"
@@ -2142,7 +2244,11 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
           { expr: calcInput, res: res.ok ? String(res.value) : `Error: ${res.error}` },
           ...h,
         ].slice(0, 10));
-        if (res.ok) setCalcInput(String(res.value));
+        if (res.ok) {
+          setCalcInput(String(res.value));
+          ctx.emitWidgetSignal(widget.id, 'result', res.value);
+          ctx.emitWidgetSignal(widget.id, 'result-text', String(res.value));
+        }
       };
       return (
         <div className="h-full flex flex-col p-3 gap-2 text-xs">
@@ -2193,14 +2299,29 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
 
     case 'char-line-counter': {
       const activeFile = project.files.find((f) => f.id === project.activeFileId);
-      const targetText = counterMode === 'active-file' ? activeFile?.content || '' : counterCustom;
+      const rawConnected = widget.state.lastConnectionPayload;
+      const hasConnectedPayload = rawConnected !== undefined && rawConnected !== null;
+      const connectedText =
+        typeof rawConnected === 'string'
+          ? rawConnected
+          : hasConnectedPayload
+          ? typeof rawConnected === 'object'
+            ? JSON.stringify(rawConnected, null, 2)
+            : String(rawConnected)
+          : '';
+      const targetText =
+        counterMode === 'active-file'
+          ? activeFile?.content || ''
+          : counterMode === 'connected'
+          ? connectedText
+          : counterCustom;
       const lines = targetText === '' ? 0 : targetText.split('\n').length;
       const words = targetText.trim() ? targetText.trim().split(/\s+/).length : 0;
       const chars = targetText.length;
       const bytes = new TextEncoder().encode(targetText).length;
       return (
         <div className="h-full flex flex-col p-3 gap-2.5 text-xs">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setCounterMode('active-file')}
@@ -2212,6 +2333,19 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
             >
               Active File ({activeFile?.name || 'None'})
             </button>
+            {hasConnectedPayload && (
+              <button
+                type="button"
+                onClick={() => setCounterMode('connected')}
+                className="px-2 py-1 rounded-none border cursor-pointer"
+                style={{
+                  borderColor: counterMode === 'connected' ? 'var(--yuzu-accent)' : 'var(--yuzu-border)',
+                  backgroundColor: counterMode === 'connected' ? 'var(--yuzu-accent-soft)' : 'transparent',
+                }}
+              >
+                Connected Input
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setCounterMode('custom')}
@@ -2542,6 +2676,32 @@ function WidgetBodyInner({ widget, ctx }: { widget: WidgetInstance; ctx: IdeActi
 
     case 'git-client':
       return <GitClientWidget ctx={ctx} />;
+
+    case 'connection-editor':
+      return (
+        <ConnectionEditorView
+          graph={project.connectionGraph || createDefaultConnectionGraph()}
+          workspaceWidgets={project.workspace.widgets}
+          templates={ctx.settings.connectionTemplates || []}
+          nodeInputs={ctx.connectionNodeInputs}
+          nodeOutputs={ctx.connectionNodeOutputs}
+          logs={ctx.connectionLogs}
+          errors={ctx.connectionErrors}
+          embedded
+          onUpdateGraph={ctx.onUpdateConnectionGraph}
+          onTestNodeOutput={ctx.onTestConnectionNodeOutput}
+          onApplyTemplate={ctx.onApplyConnectionTemplate}
+          onSaveTemplates={(updater) =>
+            ctx.updateGlobalSettings((s) => ({
+              ...s,
+              connectionTemplates: updater(s.connectionTemplates || []),
+            }))
+          }
+          onClearLogsAndErrors={ctx.onClearConnectionLogsAndErrors}
+          onSaveProjectNow={ctx.onSaveProjectNow}
+          onNotice={ctx.onNotice}
+        />
+      );
 
     case 'custom-widget': {
       const def = ctx.settings.customWidgetDefs.find((d) => d.id === widget.customDefId);

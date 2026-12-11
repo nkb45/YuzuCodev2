@@ -1,12 +1,16 @@
 import { DEFAULT_SNIPPETS } from '../data/catalog';
+import { INITIAL_CONNECTION_TEMPLATES } from '../data/connectionCatalog';
 import {
+  ActivitySectionId,
   BackupPayload,
+  ConnectionTemplate,
   CppStandard,
   GlobalSettings,
   ProjectData,
   ProjectTemplateKind,
   ProjectType,
 } from '../types';
+import { createDefaultConnectionGraph, sanitizeConnectionGraph } from './connectionEngine';
 import { DEFAULT_APPEARANCE_OVERRIDES, DEFAULT_SHORTCUTS, validateThemeDefinition } from './themeUtils';
 
 const DB_NAME = 'yuzucode_db';
@@ -66,6 +70,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   favoriteWidgetIds: ['code-editor', 'terminal', 'test-case-manager', 'ai-assistant'],
   recentCommands: [],
   widgetAddOrder: [],
+  connectionTemplates: INITIAL_CONNECTION_TEMPLATES,
 };
 
 export function mergeGlobalSettings(raw?: Partial<GlobalSettings> | null): GlobalSettings {
@@ -92,9 +97,25 @@ export function mergeGlobalSettings(raw?: Partial<GlobalSettings> | null): Globa
         .map((r) => ({ ...r.theme, origin: 'community' as const }))
     : [];
 
+  const validSections: ActivitySectionId[] = [
+    'explorer',
+    'search',
+    'widgets',
+    'problems',
+    'git',
+    'ai',
+    'settings',
+  ];
+  const activeActivitySection: ActivitySectionId =
+    typeof src.activeActivitySection === 'string' &&
+    validSections.includes(src.activeActivitySection as ActivitySectionId)
+      ? (src.activeActivitySection as ActivitySectionId)
+      : DEFAULT_GLOBAL_SETTINGS.activeActivitySection;
+
   return {
     ...DEFAULT_GLOBAL_SETTINGS,
     ...src,
+    activeActivitySection,
     installedThemeIds: Array.from(installedSet),
     favoriteThemeIds: Array.isArray(src.favoriteThemeIds)
       ? src.favoriteThemeIds.filter((id): id is string => typeof id === 'string')
@@ -124,7 +145,34 @@ export function mergeGlobalSettings(raw?: Partial<GlobalSettings> | null): Globa
     customWidgetDefs: Array.isArray(src.customWidgetDefs) ? src.customWidgetDefs : [],
     recentCommands: Array.isArray(src.recentCommands) ? src.recentCommands : [],
     widgetAddOrder: Array.isArray(src.widgetAddOrder) ? src.widgetAddOrder : [],
+    connectionTemplates: mergeConnectionTemplates(src.connectionTemplates),
   };
+}
+
+function mergeConnectionTemplates(raw: unknown): ConnectionTemplate[] {
+  const customOrEdited = Array.isArray(raw)
+    ? raw.filter(
+        (t): t is ConnectionTemplate =>
+          Boolean(t) &&
+          typeof t === 'object' &&
+          typeof (t as ConnectionTemplate).id === 'string' &&
+          typeof (t as ConnectionTemplate).name === 'string' &&
+          Array.isArray((t as ConnectionTemplate).nodes) &&
+          Array.isArray((t as ConnectionTemplate).connections)
+      )
+    : [];
+
+  if (customOrEdited.length === 0) {
+    return INITIAL_CONNECTION_TEMPLATES.map((t) => ({ ...t }));
+  }
+
+  const byId = new Map(customOrEdited.map((t) => [t.id, t]));
+  for (const builtin of INITIAL_CONNECTION_TEMPLATES) {
+    if (!byId.has(builtin.id)) {
+      byId.set(builtin.id, { ...builtin });
+    }
+  }
+  return Array.from(byId.values());
 }
 
 export function createId(prefix = 'id'): string {
@@ -237,6 +285,7 @@ export function createEmptyProject(params: {
     todos: [],
     studyNotes: [],
     workHistory: [{ id: createId('hist'), timestamp: now, action: 'Project Created', detail: params.name.trim() }],
+    connectionGraph: createDefaultConnectionGraph(),
   };
 }
 
@@ -271,7 +320,12 @@ export async function loadAllProjects(): Promise<ProjectData[]> {
       db.close();
       const rows = Array.isArray(req.result) ? (req.result as ProjectData[]) : [];
       const migrated = rows.map((p) => {
-        if (!p.workspace || p.workspace.tightLayoutMigrated) return p;
+        const sanitizedGraph = p.connectionGraph
+          ? sanitizeConnectionGraph(p.connectionGraph, p.workspace?.widgets)
+          : createDefaultConnectionGraph();
+        if (!p.workspace || p.workspace.tightLayoutMigrated) {
+          return { ...p, connectionGraph: sanitizedGraph };
+        }
         return {
           ...p,
           workspace: {
@@ -279,6 +333,7 @@ export async function loadAllProjects(): Promise<ProjectData[]> {
             gridGap: 0,
             tightLayoutMigrated: true,
           },
+          connectionGraph: sanitizedGraph,
         };
       });
       resolve(migrated);
@@ -434,6 +489,12 @@ export function validateBackupPayload(raw: unknown): { valid: true; data: Backup
     }
   }
   const settingsObj = obj.settings && typeof obj.settings === 'object' ? (obj.settings as Partial<GlobalSettings>) : {};
+  const sanitizedProjects = (obj.projects as ProjectData[]).map((p) => ({
+    ...p,
+    connectionGraph: p.connectionGraph
+      ? sanitizeConnectionGraph(p.connectionGraph, p.workspace?.widgets)
+      : createDefaultConnectionGraph(),
+  }));
   return {
     valid: true,
     data: {
@@ -441,7 +502,7 @@ export function validateBackupPayload(raw: unknown): { valid: true; data: Backup
       version: 3,
       exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
       settings: mergeGlobalSettings(settingsObj),
-      projects: obj.projects as ProjectData[],
+      projects: sanitizedProjects,
     },
   };
 }
